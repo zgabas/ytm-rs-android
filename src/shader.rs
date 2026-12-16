@@ -133,7 +133,7 @@ void main() {
 
 /// Squares along each side of the grid the warp is worked out on. The warp's finest noise
 /// spans about a window's width, so between corners this close it is all but a straight line.
-const GRID: u32 = 64;
+const GRID: u32 = if cfg!(target_os = "android") { 32 } else { 64 };
 
 /// [`VERTEX`] and [`FRAGMENT`] in WGSL, for wgpu; keep the two in step.
 const WGSL: &str = r#"
@@ -941,8 +941,10 @@ unsafe fn draw_frost(gl: &glow::Context, g: &mut GlassGl, info: &egui::PaintCall
         let Some([cl, cb, cr, ct]) = visible_px(&vp, &clip, [sw, sh]) else { return };
         let sigma = (f.look[0] * info.pixels_per_point).max(1.0);
         // Each level about doubles the blur; the sample distance covers what's in between.
-        let n = ((sigma / 1.5).log2().ceil() as i32).clamp(1, LEVELS as i32 - 1) as usize;
-        let offset = (sigma / (1.5 * (1u32 << (n - 1)) as f32)).clamp(0.6, 2.0);
+        let max_n = if cfg!(target_os = "android") { 4 } else { LEVELS as i32 - 1 };
+        let n = ((sigma / 1.5).log2().ceil() as i32).clamp(1, max_n) as usize;
+        let max_off = if cfg!(target_os = "android") { 2.5 } else { 2.0 };
+        let offset = (sigma / (1.5 * (1u32 << (n - 1)) as f32)).clamp(0.6, max_off);
         let pad = if edges.contained { 0 } else { blur_reach(n, offset) };
         // The region to read, with room around it so its edges have something to blur with,
         // on a grid so every level lines up. Only around what can show: a panel half

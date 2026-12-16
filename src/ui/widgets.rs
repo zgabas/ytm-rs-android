@@ -885,6 +885,24 @@ fn steady_url_for(ctx: &egui::Context, base: &str, px: u32, wide: bool) -> Strin
     }
 }
 
+fn steady_poll_for(ctx: &egui::Context, base: &str, px: u32, wide: bool, size: Vec2) -> (String, Result<egui::load::TexturePoll, egui::load::LoadError>) {
+    let want = crate::model::sized_for(base, px, wide);
+    let id = egui::Id::unique(("cover-shown", base, wide));
+    let poll = egui::Image::new(want.as_str()).load_for_size(ctx, size);
+    if matches!(poll, Ok(egui::load::TexturePoll::Ready { .. })) {
+        ctx.data_mut(|d| d.insert_temp(id, px));
+        return (want, poll);
+    }
+    match ctx.data(|d| d.get_temp::<u32>(id)) {
+        Some(shown) if shown != px => {
+            let prev = crate::model::sized_for(base, shown, wide);
+            let prev_poll = egui::Image::new(prev.as_str()).load_for_size(ctx, size);
+            (prev, prev_poll)
+        }
+        _ => (want, poll),
+    }
+}
+
 /// Paint a cover image (square-cropped, CDN-resized) with a placeholder underneath.
 pub fn paint_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32) {
     cover_shown(ui, rect, thumbs, radius, zoom);
@@ -1015,8 +1033,8 @@ fn cover_px_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32,
         }
         uv
     };
-    let url = steady_url_for(ui.ctx(), &t.url, px, wide);
-    let shown = remote_shown_with(ui, &url, rect, radius, Color32::WHITE, |size| {
+    let (url, poll) = steady_poll_for(ui.ctx(), &t.url, px, wide, rect.size());
+    let shown = remote_poll_with(ui, &url, poll, rect, radius, Color32::WHITE, |size| {
         // Use the loaded texture's actual dimensions for widescreen so Google hosts never stretch.
         let uv = if wide { Thumb::wide_uv_for(size.x.round() as u32, size.y.round() as u32) } else { t.square_uv() };
         zoom_uv(uv)
@@ -3002,11 +3020,16 @@ fn remote_shown(ui: &Ui, url: &str, rect: Rect, radius: f32, uv: Rect, tint: Col
 }
 
 fn remote_shown_with(ui: &Ui, url: &str, rect: Rect, radius: f32, tint: Color32, uv_for: impl FnOnce(Vec2) -> Rect) -> bool {
+    let poll = egui::Image::new(url).load_for_size(ui.ctx(), rect.size());
+    remote_poll_with(ui, url, poll, rect, radius, tint, uv_for)
+}
+
+fn remote_poll_with(ui: &Ui, url: &str, poll: Result<egui::load::TexturePoll, egui::load::LoadError>, rect: Rect, radius: f32, tint: Color32, uv_for: impl FnOnce(Vec2) -> Rect) -> bool {
     let fade = 0.22 / f64::from(theme::anim_speed());
     let ctx = ui.ctx();
     let now = ctx.input(|i| i.time);
     let id = egui::Id::unique(("img-fade", url));
-    match egui::Image::new(url).load_for_size(ctx, rect.size()) {
+    match poll {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             // Fade only what was seen loading; Some(None) = waiting, Some(Some(t)) = fading since t.
             let a = match ctx.data(|d| d.get_temp::<Option<f64>>(id)) {

@@ -239,6 +239,7 @@ impl TextureKey {
 struct TextureState {
     pass: u64,
     total_bytes: usize,
+    frame_now: Option<Instant>,
     cache: HashMap<TextureKey, Texture>,
 }
 
@@ -269,23 +270,27 @@ impl TextureLoader for Textures {
         {
             let mut state = self.state.lock().unwrap();
             let pass = state.pass;
+            let now = state.frame_now.unwrap_or_else(Instant::now);
             let key = TextureKey::new(uri, size_hint);
             if let Some(t) = state.cache.get_mut(&key).filter(|t| t.options == options) {
                 t.last_used = pass;
-                t.drawn = Instant::now();
+                t.drawn = now;
                 return Ok(TexturePoll::Ready { texture: SizedTexture::new(t.handle.id(), t.size) });
             }
         }
         match ctx.try_load_image(uri, size_hint)? {
             ImagePoll::Pending { size } => Ok(TexturePoll::Pending { size }),
             ImagePoll::Ready { image } => {
-                let image = if uri.starts_with(FILE_COVER) {
-                    match downscaled_size(image.size, size_hint) {
-                        Some(size) => Arc::new(downscale_cover(&image, size)),
-                        None => image,
-                    }
+                let target_size = if uri.starts_with(FILE_COVER) {
+                    downscaled_size(image.size, size_hint)
+                } else if cfg!(target_os = "android") && is_http(uri) {
+                    downscaled_size(image.size, SizeHint::Size { width: 720, height: 720, maintain_aspect_ratio: true })
                 } else {
-                    image
+                    None
+                };
+                let image = match target_size {
+                    Some(size) => Arc::new(downscale_cover(&image, size)),
+                    None => image,
                 };
                 let size = image.source_size;
                 let handle = ctx.load_texture(uri, image, options);
@@ -300,7 +305,8 @@ impl TextureLoader for Textures {
                 }
                 let mut state = self.state.lock().unwrap();
                 let last_used = state.pass;
-                if let Some(previous) = state.cache.insert(TextureKey::new(uri, size_hint), Texture { handle, options, size, bytes, last_used, drawn: Instant::now() }) {
+                let now = state.frame_now.unwrap_or_else(Instant::now);
+                if let Some(previous) = state.cache.insert(TextureKey::new(uri, size_hint), Texture { handle, options, size, bytes, last_used, drawn: now }) {
                     state.total_bytes -= previous.bytes;
                 }
                 state.total_bytes += bytes;
@@ -329,12 +335,14 @@ impl TextureLoader for Textures {
     }
 
     fn end_pass(&self, pass_index: u64) {
+        let now = Instant::now();
         let mut state = self.state.lock().unwrap();
         state.pass = pass_index;
+        state.frame_now = Some(now);
         if pass_index.is_multiple_of(TEXTURE_SWEEP_PASSES) {
             let mut removed = 0usize;
             state.cache.retain(|_, t| {
-                let unused_for = t.drawn.elapsed();
+                let unused_for = now.saturating_duration_since(t.drawn);
                 let keep = if t.bytes >= BIG { unused_for < BIG_UNUSED } else { unused_for < UNUSED };
                 if !keep { removed += t.bytes; }
                 keep
@@ -472,14 +480,15 @@ fn downscaled_size([width, height]: [usize; 2], hint: SizeHint) -> Option<[usize
 /// small when a row only asks to display a thumbnail.
 fn downscale_cover(image: &egui::ColorImage, [new_width, new_height]: [usize; 2]) -> egui::ColorImage {
     let [width, height] = image.size;
-    let rgba = image::RgbaImage::from_fn(width as u32, height as u32, |x, y| {
-        image::Rgba(image.pixels[y as usize * width + x as usize].to_srgba_unmultiplied())
-    });
-    let resized = image::imageops::resize(&rgba, new_width as u32, new_height as u32, image::imageops::FilterType::Lanczos3);
-    egui::ColorImage::new(
-        [new_width, new_height],
-        resized.pixels().map(|p| egui::Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])).collect(),
-    )
+    let mut raw = Vec::with_capacity(image.pixels.len() * 4);
+    for px in &image.pixels {
+        raw.extend_from_slice(&px.to_srgba_unmultiplied());
+    }
+    let Some(rgba) = image::RgbaImage::from_raw(width as u32, height as u32, raw) else {
+        return image.clone();
+    };
+    let resized = image::imageops::resize(&rgba, new_width as u32, new_height as u32, image::imageops::FilterType::Triangle);
+    egui::ColorImage::from_rgba_unmultiplied([new_width, new_height], resized.as_raw())
 }
 
 #[cfg(test)]

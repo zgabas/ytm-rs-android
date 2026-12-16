@@ -323,7 +323,7 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
             Params {
                 time: app.bg_time as f32,
                 blend,
-                intensity: if still { 0.0 } else { b.intensity * 0.9 },
+                intensity: if still || !app.anim_bg { 0.0 } else { b.intensity * 0.9 },
                 saturation: look.app.page_saturation.unwrap_or(b.saturation * 0.9),
                 dim,
                 scale: look.app.page_scale.unwrap_or((b.scale - 0.08).max(1.0)) + if still { 0.0 } else { level.min(0.5) * 0.08 },

@@ -171,7 +171,7 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
             Params {
                 time: app.bg_time as f32,
                 blend,
-                intensity: if b.mode == BgMode::CoverStatic { 0.0 } else { b.intensity },
+                intensity: if !app.anim_bg || b.mode == BgMode::CoverStatic { 0.0 } else { b.intensity },
                 saturation: on_video.and(b.video.saturation).unwrap_or(b.saturation),
                 dim,
                 scale: b.scale + level.min(0.5) * 0.12,
