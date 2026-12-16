@@ -94,7 +94,8 @@ public final class MediaPlaybackService extends Service {
                     sPlaying = false;
                 }
                 pauseNow = true;
-            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                 sHasAudioFocus = false;
                 if (sPlaying) {
                     sPausedByFocusLoss = true;
@@ -372,17 +373,34 @@ public final class MediaPlaybackService extends Service {
         session.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
+                synchronized (LOCK) {
+                    sPlaying = true;
+                    sPausedByFocusLoss = false;
+                }
+                requestAudioFocus(getApplicationContext());
                 AndroidBridge.nativeOnMediaEvent(EVT_PLAY, 0L);
+                refreshState();
             }
 
             @Override
             public void onPause() {
+                synchronized (LOCK) {
+                    sPlaying = false;
+                    sPausedByFocusLoss = false;
+                }
                 AndroidBridge.nativeOnMediaEvent(EVT_PAUSE, 0L);
+                refreshState();
             }
 
             @Override
             public void onStop() {
+                synchronized (LOCK) {
+                    sPlaying = false;
+                    sPausedByFocusLoss = false;
+                }
+                abandonAudioFocus(getApplicationContext());
                 AndroidBridge.nativeOnMediaEvent(EVT_PAUSE, 0L);
+                refreshState();
             }
 
             @Override
@@ -451,7 +469,18 @@ public final class MediaPlaybackService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_PLAY_PAUSE.equals(action)) {
-            AndroidBridge.nativeOnMediaEvent(EVT_TOGGLE, 0L);
+            boolean nextPlaying;
+            synchronized (LOCK) {
+                nextPlaying = !sPlaying;
+                sPlaying = nextPlaying;
+                sPausedByFocusLoss = false;
+            }
+            if (nextPlaying) {
+                requestAudioFocus(getApplicationContext());
+                AndroidBridge.nativeOnMediaEvent(EVT_PLAY, 0L);
+            } else {
+                AndroidBridge.nativeOnMediaEvent(EVT_PAUSE, 0L);
+            }
         } else if (ACTION_NEXT.equals(action)) {
             AndroidBridge.nativeOnMediaEvent(EVT_NEXT, 0L);
         } else if (ACTION_PREV.equals(action)) {
@@ -546,7 +575,7 @@ public final class MediaPlaybackService extends Service {
                     sFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                             .setAudioAttributes(attrs)
                             .setAcceptsDelayedFocusGain(true)
-                            .setWillPauseWhenDucked(false)
+                            .setWillPauseWhenDucked(true)
                             .setOnAudioFocusChangeListener(FOCUS_LISTENER, MAIN)
                             .build();
                 }

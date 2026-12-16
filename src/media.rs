@@ -120,7 +120,6 @@ pub struct Media {
     tx: Sender<MediaControlEvent>,
     #[cfg(not(target_os = "android"))]
     wake: Arc<dyn Fn() + Send + Sync>,
-    #[cfg(not(target_os = "android"))]
     direct: Direct,
     /// What was last sent, so the per-frame sync only reports changes.
     sent: Option<Sent>,
@@ -170,8 +169,9 @@ impl Media {
         direct: Direct,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        crate::android_jni::register_media_sink(tx, direct, Arc::new(wake));
+        crate::android_jni::register_media_sink(tx, direct.clone(), Arc::new(wake));
         Self {
+            direct,
             sent: None,
             resend: false,
             enabled: false,
@@ -192,7 +192,9 @@ impl Media {
         }
     }
 
-    pub fn set_direct(&self, _open: bool) {}
+    pub fn set_direct(&self, open: bool) {
+        self.direct.set_open(open);
+    }
 
     pub fn set_track(&mut self, title: &str, artist: &str, album: Option<&str>, cover: Option<&str>, secs: Option<u32>) {
         self.track = Some(Track {
