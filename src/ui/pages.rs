@@ -4786,6 +4786,9 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
                 Some(State::Checking | State::Downloading { .. }) => {
                     widgets::loader(ui);
                 }
+                Some(State::Failed(_)) if cfg!(target_os = "android") && app.updater.as_ref().is_some_and(|u| u.has_pending()) => {
+                    download_now = pill(ui, tr!("settings-download-install"), Some(icon::SPARKLES), true).clicked();
+                }
                 _ => check = pill(ui, tr!("settings-check-now"), None, false).clicked(),
             }
         });

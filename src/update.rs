@@ -802,6 +802,10 @@ impl Updater {
         self.download_and_verify(&http, tag, &version, &local_name, url, size, sha256.as_deref(), portable).await
     }
 
+    pub fn has_pending(&self) -> bool {
+        self.pending_download.lock().unwrap().is_some()
+    }
+
     /// Download the release saved by the last check (used when the user accepts an update prompt).
     pub fn download(&self) {
         if matches!(self.state(), State::Checking | State::Downloading { .. } | State::Ready { .. }) {
@@ -1217,7 +1221,11 @@ fn rate_limit_wait(status: reqwest::StatusCode, headers: &reqwest::header::Heade
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
-    Ok(crate::proxy::apply(reqwest::Client::builder()).user_agent(concat!("ytm-rs/", env!("CARGO_PKG_VERSION"))).connect_timeout(std::time::Duration::from_secs(10)).read_timeout(std::time::Duration::from_secs(30)).build()?)
+    Ok(crate::proxy::apply(reqwest::Client::builder())
+        .user_agent(concat!("ytm-rs/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .build()?)
 }
 
 #[cfg(test)]

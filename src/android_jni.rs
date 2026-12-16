@@ -24,6 +24,7 @@ static CALLBACKS: LazyLock<Mutex<HashMap<i64, LoginCallback>>> = LazyLock::new(D
 static CACHED_INSETS: LazyLock<Mutex<(f32, f32)>> = LazyLock::new(|| Mutex::new((28.0, 16.0)));
 static MEDIA_SINK: LazyLock<Mutex<Option<MediaSink>>> = LazyLock::new(Default::default);
 static PENDING_LIKE_TOGGLES: AtomicUsize = AtomicUsize::new(0);
+static PENDING_INSTALL_ERROR: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
 
 fn with_bridge_class<T>(
     f: impl for<'a> FnOnce(&mut JNIEnv<'a>, &JObject<'a>, JClass<'a>) -> anyhow::Result<T>,
@@ -305,5 +306,31 @@ pub fn install_apk(path: &std::path::Path) -> ApkInstallStatus {
             log::warn!("android_jni: installApk failed: {e:#}");
             ApkInstallStatus::Failed
         }
+    }
+}
+
+pub fn take_update_install_error() -> Option<String> {
+    PENDING_INSTALL_ERROR.lock().unwrap().take()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_grapedjuice_ytmrs_AndroidBridge_nativeOnUpdateInstallError<'local>(
+    mut env: JNIEnv<'local>,
+    _cls: JClass<'local>,
+    status: jint,
+    message: JString<'local>,
+) {
+    let text = env
+        .get_string(&message)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let msg = if text.trim().is_empty() {
+        format!("Android installer returned status {status}")
+    } else {
+        text
+    };
+    *PENDING_INSTALL_ERROR.lock().unwrap() = Some(msg);
+    if let Some(sink) = MEDIA_SINK.lock().unwrap().as_ref() {
+        (sink.wake)();
     }
 }

@@ -390,6 +390,10 @@ impl App {
             let c = ctx.clone();
             self.updater = Some(Updater::new(self.backend.data_dir(), self.update_nightly, move || c.request_repaint()));
         }
+        #[cfg(target_os = "android")]
+        if let Some(err) = crate::android_jni::take_update_install_error() {
+            self.toast(crate::tr!("settings-update-failed", error = err));
+        }
         let Some(u) = self.updater.clone() else { return };
         // After a check GitHub turned down for its rate limit (a manual one too), again when the limit ends.
         let next = match u.state() {
@@ -445,20 +449,26 @@ impl App {
     }
 
     /// Launch Android's system package installer for a verified downloaded APK.
-    pub(super) fn install_android_apk(&mut self, ctx: &egui::Context, installer: &std::path::Path) {
+    /// Returns `true` when the installer started, `false` when permission is needed or it failed.
+    pub(super) fn install_android_apk(&mut self, ctx: &egui::Context, installer: &std::path::Path) -> bool {
         #[cfg(target_os = "android")]
         match crate::android_jni::install_apk(installer) {
-            crate::android_jni::ApkInstallStatus::Started => {}
+            crate::android_jni::ApkInstallStatus::Started => true,
             crate::android_jni::ApkInstallStatus::NeedsPermission => {
                 self.toast(crate::tr!("toast-update-permission"));
+                false
             }
             crate::android_jni::ApkInstallStatus::Failed => {
                 self.toast(crate::tr!("toast-update-install-failed"));
                 ctx.open_url(egui::OpenUrl::new_tab(crate::update::RELEASES));
+                false
             }
         }
         #[cfg(not(target_os = "android"))]
-        let _ = (ctx, installer);
+        {
+            let _ = (ctx, installer);
+            false
+        }
     }
 
     /// Switch between the stable and nightly update channels, and look for an update
@@ -478,18 +488,19 @@ impl App {
     }
 
     /// Close the app so the downloaded update installs, then relaunch it (or open the
-    /// Android package installer without exiting first).
-    pub(super) fn restart_to_update(&mut self, ctx: &egui::Context) {
+    /// Android package installer without exiting first). Returns `false` if waiting on permission.
+    pub(super) fn restart_to_update(&mut self, ctx: &egui::Context) -> bool {
         if cfg!(target_os = "android") {
             if let Some(u) = &self.updater
                 && let crate::update::State::Ready { installer, .. } = u.state()
             {
-                self.install_android_apk(ctx, &installer);
+                return self.install_android_apk(ctx, &installer);
             }
-            return;
+            return false;
         }
         self.restart_for_update = true;
         self.quit(ctx);
+        true
     }
 
     /// Close and start again, e.g. so a new proxy setting takes effect.

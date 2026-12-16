@@ -1,14 +1,20 @@
 package com.grapedjuice.ytmrs;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInstaller;
 import android.content.res.Resources;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.webkit.CookieManager;
+
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 public final class AndroidBridge {
     static {
@@ -23,6 +29,7 @@ public final class AndroidBridge {
 
     public static native void nativeOnLoginResult(long callbackId, int status, String value);
     public static native void nativeOnMediaEvent(int kind, long arg);
+    public static native void nativeOnUpdateInstallError(int status, String message);
 
     public static float[] getSystemInsetsDp(Context context) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
@@ -113,7 +120,8 @@ public final class AndroidBridge {
 
     /**
      * Launch Android's package installer for a verified APK under app storage.
-     * Returns 0 when the installer UI started, 1 when unknown-sources permission
+     * Uses PackageInstaller Session API with fallback to ACTION_VIEW + ApkProvider.
+     * Returns 0 when installation started, 1 when unknown-sources permission
      * was opened first, or -1 on error.
      */
     public static int installApk(Context context, String apkPath) {
@@ -121,20 +129,74 @@ public final class AndroidBridge {
             if (apkPath == null || apkPath.isEmpty()) {
                 return -1;
             }
-            java.io.File apk = new java.io.File(apkPath);
+            final java.io.File apk = new java.io.File(apkPath);
             if (!apk.isFile()) {
                 return -1;
             }
+            final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
             ApkProvider.setApkFile(apk);
-            if (Build.VERSION.SDK_INT >= 26 && !context.getPackageManager().canRequestPackageInstalls()) {
+            if (Build.VERSION.SDK_INT >= 26 && !appCtx.getPackageManager().canRequestPackageInstalls()) {
                 Intent perm = new Intent(
                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + context.getPackageName())
+                        Uri.parse("package:" + appCtx.getPackageName())
                 );
                 perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(perm);
+                appCtx.startActivity(perm);
                 return 1;
             }
+            new Thread(() -> {
+                if (!installViaSession(appCtx, apk)) {
+                    installViaViewIntent(appCtx);
+                }
+            }, "ytm-apk-install").start();
+            return 0;
+        } catch (Throwable e) {
+            android.util.Log.e("AndroidBridge", "installApk failed", e);
+            return -1;
+        }
+    }
+
+    private static boolean installViaSession(Context context, java.io.File apk) {
+        PackageInstaller.Session session = null;
+        try {
+            PackageInstaller pi = context.getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(context.getPackageName());
+            int sessionId = pi.createSession(params);
+            session = pi.openSession(sessionId);
+            long size = apk.length();
+            try (InputStream in = new FileInputStream(apk);
+                 OutputStream out = session.openWrite("package", 0, size)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    out.write(buf, 0, n);
+                }
+                session.fsync(out);
+            }
+            Intent callback = new Intent(context, UpdateReceiver.class);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) {
+                flags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent piIntent = PendingIntent.getBroadcast(context, sessionId, callback, flags);
+            session.commit(piIntent.getIntentSender());
+            return true;
+        } catch (Throwable e) {
+            android.util.Log.w("AndroidBridge", "PackageInstaller session failed, falling back to ACTION_VIEW", e);
+            if (session != null) {
+                try {
+                    session.abandon();
+                } catch (Throwable ignored) {
+                }
+            }
+            return false;
+        }
+    }
+
+    private static void installViaViewIntent(Context context) {
+        try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(
                     Uri.parse("content://com.grapedjuice.ytmrs.apkprovider/ytm-rs-universal.apk"),
@@ -142,10 +204,9 @@ public final class AndroidBridge {
             );
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             context.startActivity(intent);
-            return 0;
         } catch (Throwable e) {
-            android.util.Log.e("AndroidBridge", "installApk failed", e);
-            return -1;
+            android.util.Log.e("AndroidBridge", "installViaViewIntent failed", e);
+            nativeOnUpdateInstallError(-1, e.getMessage() != null ? e.getMessage() : "Installer failed");
         }
     }
 }
