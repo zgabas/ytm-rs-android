@@ -9,7 +9,49 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
-use souvlaki::{LoopStatus, MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig, SeekDirection};
+#[cfg(not(target_os = "android"))]
+use souvlaki::{MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
+#[cfg(not(target_os = "android"))]
+pub use souvlaki::{LoopStatus, MediaControlEvent, MediaPosition, SeekDirection};
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekDirection {
+    Forward,
+    Backward,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaPosition(pub Duration);
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopStatus {
+    None,
+    Track,
+    Playlist,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaControlEvent {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Stop,
+    Seek(SeekDirection),
+    SeekBy(SeekDirection, Duration),
+    SetPosition(MediaPosition),
+    SetVolume(f64),
+    OpenUri(String),
+    Raise,
+    Quit,
+    SetLoopStatus(LoopStatus),
+    SetShuffle(bool),
+}
 
 use crate::ui::Repeat;
 
@@ -50,7 +92,7 @@ impl Direct {
     }
 
     /// Handles `ev` if it's play or pause and those are the player's: whether it did.
-    fn handle(&self, ev: &MediaControlEvent) -> bool {
+    pub(crate) fn handle_direct(&self, ev: &MediaControlEvent) -> bool {
         use crate::audio::AudioCmd;
         if !self.open.load(Ordering::Relaxed) {
             return false;
@@ -70,30 +112,169 @@ impl Direct {
 
 pub struct Media {
     /// None while Settings › Window › Media controls is off, or where the OS has none.
+    #[cfg(not(target_os = "android"))]
     controls: Option<MediaControls>,
+    #[cfg(not(target_os = "android"))]
     hwnd: Option<*mut std::ffi::c_void>,
+    #[cfg(not(target_os = "android"))]
     tx: Sender<MediaControlEvent>,
+    #[cfg(not(target_os = "android"))]
     wake: Arc<dyn Fn() + Send + Sync>,
+    #[cfg(not(target_os = "android"))]
     direct: Direct,
     /// What was last sent, so the per-frame sync only reports changes.
     sent: Option<Sent>,
-    /// New metadata went out, which the position has to follow.
+    /// New metadata or like state went out, which the playback state has to follow.
     resend: bool,
+    /// Android MediaSession controls enabled state.
+    #[cfg(target_os = "android")]
+    enabled: bool,
+    #[cfg(target_os = "android")]
+    liked: bool,
     /// The play state last shown on the taskbar buttons.
+    #[cfg(not(target_os = "android"))]
     playing: Option<bool>,
     /// The app's volume, and since when (only MPRIS shows it).
+    #[cfg(not(target_os = "android"))]
     volume: Option<(f32, Instant)>,
     /// The volume last reported.
+    #[cfg(not(target_os = "android"))]
     reported: Option<f32>,
     /// The song the OS was last told about.
     track: Option<Track>,
     /// Shuffle and repeat as the OS was last told them (only MPRIS shows them).
+    #[cfg(not(target_os = "android"))]
     shuffle: Option<bool>,
+    #[cfg(not(target_os = "android"))]
     repeat: Option<LoopStatus>,
     #[cfg(windows)]
     thumbbar: Option<Box<std::cell::RefCell<Option<thumbbar::ThumbBar>>>>,
 }
 
+pub fn take_like_toggles() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_jni::take_media_like_toggles()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        0
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Media {
+    pub fn new(
+        _hwnd: Option<*mut std::ffi::c_void>,
+        tx: Sender<MediaControlEvent>,
+        direct: Direct,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        crate::android_jni::register_media_sink(tx, direct, Arc::new(wake));
+        Self {
+            sent: None,
+            resend: false,
+            enabled: false,
+            liked: false,
+            track: None,
+        }
+    }
+
+    pub fn set_enabled(&mut self, on: bool) {
+        if on == self.enabled {
+            return;
+        }
+        self.enabled = on;
+        crate::android_jni::media_set_enabled(on);
+        if on {
+            self.sent = None;
+            self.show();
+        }
+    }
+
+    pub fn set_direct(&self, _open: bool) {}
+
+    pub fn set_track(&mut self, title: &str, artist: &str, album: Option<&str>, cover: Option<&str>, secs: Option<u32>) {
+        self.track = Some(Track {
+            title: title.into(),
+            artist: artist.into(),
+            album: album.map(Into::into),
+            cover: cover.map(Into::into),
+            listed: secs.is_some(),
+            len: secs.map(|s| Duration::from_secs(s as u64)),
+        });
+        self.show();
+    }
+
+    pub fn set_cover(&mut self, file: &str) {
+        if let Some(t) = &mut self.track {
+            t.cover = Some(file.into());
+            if self.enabled {
+                crate::android_jni::media_update_cover(file);
+            }
+            self.resend = true;
+        }
+    }
+
+    pub fn sync_length(&mut self, len: Option<Duration>) {
+        if let Some(t) = &mut self.track
+            && takes_length(t.listed, t.len, len)
+        {
+            t.len = len;
+            self.show();
+        }
+    }
+
+    pub fn sync_liked(&mut self, liked: bool) {
+        if self.liked != liked {
+            self.liked = liked;
+            self.resend = true;
+        }
+    }
+
+    fn show(&mut self) {
+        if self.enabled
+            && let Some(t) = &self.track
+        {
+            crate::android_jni::media_update_metadata(
+                &t.title,
+                &t.artist,
+                t.album.as_deref().unwrap_or(""),
+                t.cover.as_deref().unwrap_or(""),
+                t.len.map_or(0, |d| d.as_millis() as i64),
+            );
+        }
+        self.resend = true;
+    }
+
+    pub fn start(&mut self, at: Duration) {
+        self.send(true, false, at, Instant::now());
+    }
+
+    pub fn sync(&mut self, playing: bool, loading: bool, pos: Duration) {
+        let now = Instant::now();
+        if let Some(pos) = due(self.sent.as_ref(), self.resend, playing, loading, pos, now) {
+            self.send(playing, loading, pos, now);
+        }
+    }
+
+    fn send(&mut self, playing: bool, loading: bool, pos: Duration, now: Instant) {
+        self.resend = false;
+        self.sent = Some(Sent { playing, pos, at: now });
+        if !self.enabled {
+            return;
+        }
+        let dur_ms = self.track.as_ref().and_then(|t| t.len).map_or(0, |d| d.as_millis() as i64);
+        crate::android_jni::media_update_playback(playing, loading, pos.as_millis() as i64, dur_ms, self.liked);
+    }
+
+    pub fn sync_volume(&mut self, _volume: f32) -> Option<Duration> { None }
+    pub fn sync_modes(&mut self, _shuffle: bool, _repeat: Repeat) {}
+    pub fn resend_shuffle(&mut self) {}
+    pub fn resend_repeat(&mut self) {}
+}
+
+#[cfg(not(target_os = "android"))]
 impl Media {
     /// The taskbar buttons go in at once; the OS's media controls wait for `set_enabled`.
     pub fn new(
@@ -155,7 +336,7 @@ impl Media {
         controls
             .attach(move |ev| {
                 // Either way the window catches up, to show the new state.
-                if !direct.handle(&ev) {
+                if !direct.handle_direct(&ev) {
                     let _ = tx.send(ev);
                 }
                 wake();
@@ -200,6 +381,9 @@ impl Media {
             self.show();
         }
     }
+
+    /// Updates liked state on OS media controls (Android CustomAction heart).
+    pub fn sync_liked(&mut self, _liked: bool) {}
 
     fn show(&mut self) {
         if let Some(t) = &self.track

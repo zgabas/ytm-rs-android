@@ -220,14 +220,19 @@ impl App {
 
     /// Settings › Themes › Import theme file: picked and read on its own thread.
     pub(super) fn pick_theme_file(&self, ctx: &egui::Context) {
-        let (tx, ctx) = (self.themes.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new().set_title(crate::tr!("themes-import")).add_filter("JSON", &["json"]);
-            if let Some(path) = super::picking(|| dialog.pick_file()) {
-                let _ = tx.send(Event::Picked(read_theme_file(&path)));
-                ctx.request_repaint();
-            }
-        });
+        #[cfg(not(target_os = "android"))]
+        {
+            let (tx, ctx) = (self.themes.tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let dialog = rfd::FileDialog::new().set_title(crate::tr!("themes-import")).add_filter("JSON", &["json"]);
+                if let Some(path) = super::picking(|| dialog.pick_file()) {
+                    let _ = tx.send(Event::Picked(read_theme_file(&path)));
+                    ctx.request_repaint();
+                }
+            });
+        }
+        #[cfg(target_os = "android")]
+        let _ = ctx;
     }
 
     /// A theme file that arrived: installed and changed to, or said why not. `slug`: the

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use souvlaki::MediaControlEvent;
+use crate::media::MediaControlEvent;
 
 use crate::audio::{AudioCmd, AudioEvent};
 use crate::backend::{LinkTo, LinkUse, PlaylistChange, Req, Resp, SearchSection};
@@ -126,6 +126,11 @@ impl App {
                         self.apply(Action::Seek(at.as_secs_f32()));
                     }
                 }
+            }
+        }
+        for _ in 0..crate::media::take_like_toggles() {
+            if let Some(action) = self.heard_like_action(!self.heard_liked()) {
+                self.apply(action);
             }
         }
         for cmd in self.remote.drain() {

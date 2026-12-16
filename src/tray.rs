@@ -15,7 +15,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
+#[cfg(not(target_os = "android"))]
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+#[cfg(not(target_os = "android"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +60,21 @@ impl std::fmt::Display for Unsupported {
 
 impl std::error::Error for Unsupported {}
 
+#[cfg(target_os = "android")]
+pub struct Tray;
+
+#[cfg(target_os = "android")]
+impl Tray {
+    pub fn new(_icon: &crate::appicon::Variant, _wake: impl Fn() + Send + Sync + Clone + 'static) -> anyhow::Result<Self> {
+        Err(Unsupported("System tray is unavailable on Android".to_owned()).into())
+    }
+
+    pub fn set_shown(&mut self, _shown: bool) {}
+
+    pub fn set_now(&mut self, _song: Option<(&str, &str)>, _playing: bool) {}
+}
+
+#[cfg(not(target_os = "android"))]
 pub struct Tray {
     #[cfg(not(target_os = "linux"))]
     icon: Icon,
@@ -67,6 +84,7 @@ pub struct Tray {
     now: Now,
 }
 
+#[cfg(not(target_os = "android"))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Now {
     /// "Title — Artist", or None when nothing's playing.
@@ -74,6 +92,7 @@ struct Now {
     playing: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 /// The icon and the menu items that change.
 struct Icon {
     icon: TrayIcon,
@@ -84,6 +103,7 @@ struct Icon {
     toggle: MenuItem,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Tray {
     /// `wake` is called (from the UI thread's message loop) after each click.
     pub fn new(icon: &crate::appicon::Variant, wake: impl Fn() + Send + Sync + Clone + 'static) -> anyhow::Result<Self> {
@@ -148,6 +168,7 @@ impl Tray {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Icon {
     fn set_shown(&self, shown: bool) {
         self.toggle.set_text(if shown { crate::tr!("window-tray-hide") } else { crate::tr!("window-tray-show") });
@@ -207,6 +228,7 @@ impl Drop for Tray {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn build(png: image::RgbaImage) -> anyhow::Result<Icon> {
     let song = MenuItem::with_id("song", crate::tr!("player-nothing-playing"), false, None);
     let play = MenuItem::with_id("play", crate::tr!("ui-play"), false, None);
@@ -371,12 +393,14 @@ mod gtk_thread {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn push(cmd: Cmd, wake: &impl Fn()) {
     INTERACTING.store(true, Ordering::Relaxed);
     PENDING.lock().unwrap().push(cmd);
     wake();
 }
 
+#[cfg(not(target_os = "android"))]
 fn interact(wake: &impl Fn()) {
     INTERACTING.store(true, Ordering::Relaxed);
     wake();

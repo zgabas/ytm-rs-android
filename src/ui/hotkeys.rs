@@ -1,14 +1,39 @@
 //! Settings › Keyboard shortcuts: configuring and running the shortcuts.
 
-use std::path::Path;
+#[cfg(target_os = "android")]
+mod android_stub {
+    use std::path::Path;
+    use crate::hotkeys::Cmd;
+    use super::super::App;
 
-use egui::{Align2, Sense, Ui, pos2, vec2};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+    pub(in crate::ui) struct State;
 
-use crate::hotkeys::{Bindings, Cmd, GlobalHotkeys, keycaps, safe_alone, safe_to_grab};
-use crate::theme;
+    impl State {
+        pub(in crate::ui) fn new(_data_dir: &Path) -> Self { Self }
+        pub(in crate::ui) fn capturing(&self) -> bool { false }
+        pub(in crate::ui) fn take_open_settings(&self, _ctx: &egui::Context) -> bool { false }
+    }
 
-use super::{App, integrations, notes, pages, widgets};
+    pub(in crate::ui) fn poll(_app: &mut App, _ctx: &egui::Context, _frame: &eframe::Frame) {}
+    pub(in crate::ui) fn capture_dialog(_app: &mut App, _ctx: &egui::Context) {}
+    pub(in crate::ui) fn settings_section(_app: &mut App, _ui: &mut egui::Ui) {}
+    pub(in crate::ui) fn settings_rows(_app: &mut App, _ui: &mut egui::Ui, _commands: &[Cmd]) {}
+}
+
+#[cfg(target_os = "android")]
+pub(super) use android_stub::*;
+
+#[cfg(not(target_os = "android"))]
+mod desktop {
+    use std::path::Path;
+
+    use egui::{Align2, Sense, Ui, pos2, vec2};
+    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+
+    use crate::hotkeys::{Bindings, Cmd, GlobalHotkeys, keycaps, safe_alone, safe_to_grab};
+    use crate::theme;
+
+    use super::super::{App, integrations, notes, pages, recognize, widgets};
 
 /// A combination being picked for `cmd`.
 struct Capture {
@@ -18,7 +43,7 @@ struct Capture {
     armed: bool,
 }
 
-pub(super) struct State {
+    pub(in crate::ui) struct State {
     bindings: Bindings,
     started: bool,
     wayland: bool,
@@ -30,20 +55,20 @@ pub(super) struct State {
     away: bool,
 }
 
-impl State {
-    pub(super) fn new(data_dir: &Path) -> Self {
-        Self { bindings: Bindings::load(data_dir), started: false, wayland: false, active: None, capture: None, away: false }
-    }
+    impl State {
+        pub(in crate::ui) fn new(data_dir: &Path) -> Self {
+            Self { bindings: Bindings::load(data_dir), started: false, wayland: false, active: None, capture: None, away: false }
+        }
 
-    /// Picking a combination: the player's own keys leave it alone.
-    pub(super) fn capturing(&self) -> bool {
-        self.capture.is_some()
-    }
+        /// Picking a combination: the player's own keys leave it alone.
+        pub(in crate::ui) fn capturing(&self) -> bool {
+            self.capture.is_some()
+        }
 
-    pub(super) fn take_open_settings(&self, ctx: &egui::Context) -> bool {
-        self.bindings.is_on(Cmd::OpenSettings) && ctx.input_mut(|input| take_shortcut(input, self.bindings.get(Cmd::OpenSettings)))
+        pub(in crate::ui) fn take_open_settings(&self, ctx: &egui::Context) -> bool {
+            self.bindings.is_on(Cmd::OpenSettings) && ctx.input_mut(|input| take_shortcut(input, self.bindings.get(Cmd::OpenSettings)))
+        }
     }
-}
 
 fn take_shortcut(input: &mut egui::InputState, combo: &str) -> bool {
     if !input.focused || input.events.is_empty() {
@@ -62,7 +87,7 @@ fn take_shortcut(input: &mut egui::InputState, combo: &str) -> bool {
 }
 
 /// Runs every frame, the hidden ones included.
-pub(super) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
+    pub(in crate::ui) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
     let away = app.hotkeys.bindings.focused_only && ctx.input(|i| i.viewport().focused != Some(true));
     let moved = std::mem::replace(&mut app.hotkeys.away, away) != away;
     // Waits for the first frame: it takes the window to know if this is Wayland, where
@@ -97,7 +122,7 @@ pub(super) fn poll(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
             Cmd::Prev => app.prev(),
             Cmd::VolumeUp => app.nudge_volume(true),
             Cmd::VolumeDown => app.nudge_volume(false),
-            Cmd::Recognize => super::recognize::toggle(app),
+            Cmd::Recognize => recognize::toggle(app),
             Cmd::ToggleWindow => app.toggle_window(ctx),
             Cmd::SwitchDevice => app.toggle_pinned_device(),
             Cmd::OpenSettings => {}
@@ -134,7 +159,7 @@ fn cancel(app: &mut App) {
 }
 
 /// The dialog that takes the new combination.
-pub(super) fn capture_dialog(app: &mut App, ctx: &egui::Context) {
+    pub(in crate::ui) fn capture_dialog(app: &mut App, ctx: &egui::Context) {
     let Some(capture) = &app.hotkeys.capture else { return };
     let cmd = capture.cmd;
     // Gone to another app: its shortcuts shouldn't stay off behind this dialog.
@@ -214,7 +239,7 @@ pub(super) fn capture_dialog(app: &mut App, ctx: &egui::Context) {
 }
 
 /// The section above the in-window shortcuts.
-pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
+    pub(in crate::ui) fn settings_section(app: &mut App, ui: &mut Ui) {
     pages::settings_section(ui, crate::tr!("extra-system-shortcuts"), None, Some(crate::tr!("extra-system-shortcuts-desc")), |ui| {
         if app.hotkeys.wayland || app.hotkeys.active.is_none() {
             let why = if app.hotkeys.wayland {
@@ -250,7 +275,7 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
 }
 
 /// Editable shortcuts in either the system-wide or in-window section.
-pub(super) fn settings_rows(app: &mut App, ui: &mut Ui, commands: &[Cmd]) {
+    pub(in crate::ui) fn settings_rows(app: &mut App, ui: &mut Ui, commands: &[Cmd]) {
     let mut change = None;
     let mut reset = None;
     let mut switched = None;
@@ -500,3 +525,7 @@ mod tests {
         }
     }
 }
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) use desktop::*;

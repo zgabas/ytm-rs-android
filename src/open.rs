@@ -4,7 +4,7 @@
 //! started that way finds no display and can't start. The children get the environment
 //! the app itself was started with.
 // The spawn is Linux's (and the BSDs'); the rest is plain and tested everywhere.
-#![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#![cfg_attr(not(all(unix, not(any(target_os = "macos", target_os = "android")))), allow(dead_code))]
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
@@ -60,7 +60,7 @@ fn command(target: &OsStr, original: Option<&Original>) -> Command {
 }
 
 /// Open a link or a path with the desktop's opener.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
 pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
     use std::process::Stdio;
     let original = Original::from_env(|k| std::env::var_os(k));
@@ -72,6 +72,16 @@ pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+pub fn url(target: impl AsRef<OsStr>) -> std::io::Result<()> {
+    let s = target.as_ref().to_string_lossy();
+    if s.starts_with("http://") || s.starts_with("https://") {
+        webbrowser::open(&s)
+    } else {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "opening local paths is unavailable on Android"))
+    }
+}
+
 /// Linux: links egui was asked to open (`ctx.open_url`, hyperlinks) are opened here, with
 /// the original session's environment, instead of by eframe with ours. Held for the length
 /// of a frame's `ui`: when it ends, whatever was asked for in it is taken from the output.
@@ -79,7 +89,7 @@ pub struct DrainLinks(pub egui::Context);
 
 impl Drop for DrainLinks {
     fn drop(&mut self) {
-        #[cfg(all(unix, not(target_os = "macos")))]
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
         {
             let mut links = Vec::new();
             self.0.output_mut(|o| {

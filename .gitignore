@@ -12,3 +12,8 @@ server/node_modules/
 target-bisect/
 result
 /.wrangler/
+/jniLibs/
+/android/build/
+/android/*.apk
+/android/*.idsig
+/android/*.keystore

@@ -589,6 +589,67 @@ fn forget_sidebar_w(app: &App) {
     let _ = std::fs::remove_file(app.backend.data_dir().join(SIDEBAR_W_FILE));
 }
 
+/// Whether the viewport is phone-sized, so navigation becomes a rail + overlay drawer.
+pub const MOBILE_NAV_H: f32 = 54.0;
+
+pub fn is_narrow_mobile(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < 620.0
+}
+
+/// Mobile bottom navigation bar (Home, Explore, Library, Settings) rendered below the mini player.
+pub fn mobile_nav(app: &mut App, ui: &mut Ui) {
+    let full = ui.max_rect();
+    ui.interact(full, ui.scope_id().with("mobile-nav-bg"), Sense::click());
+    ui.painter().hline(full.x_range(), full.top() + 0.5, egui::Stroke::new(1.0, theme::glass(0.08)));
+    let bottom_inset = crate::android_insets().1;
+    let safe = full.with_max_y((full.bottom() - bottom_inset).max(full.top() + 40.0));
+    let accent = app.accent_color();
+    let tab_w = safe.width() / 4.0;
+
+    let tabs = [
+        (0usize, icon::HOUSE, crate::tr!("settings-home"), app.page == Page::Home && !app.settings_open),
+        (1usize, icon::COMPASS, crate::tr!("nav-explore"), matches!(app.page, Page::Explore | Page::NewReleases | Page::Mood(_)) && !app.settings_open),
+        (2usize, icon::LIBRARY, crate::tr!("nav-library"), matches!(app.page, Page::Library(_)) && !app.settings_open),
+        (3usize, icon::SETTINGS, crate::tr!("settings-title"), app.settings_open),
+    ];
+
+    for (idx, glyph, label, active) in tabs {
+        let cell = Rect::from_min_size(pos2(safe.left() + tab_w * idx as f32, safe.top()), vec2(tab_w, safe.height()));
+        let resp = named(ui.interact(cell, ui.scope_id().with(("mnav", idx)), Sense::click()), label);
+        let sel = theme::anim_bool(ui.ctx(), resp.id.with("sel"), active, 0.16);
+        let icon_c = pos2(cell.center().x, cell.top() + 20.0);
+        if sel > 0.01 {
+            let pill = Rect::from_center_size(icon_c, vec2(48.0 * (0.7 + 0.3 * sel), 26.0));
+            ui.painter().rect_filled(pill, 13.0, theme::with_alpha(accent, 0.22 * sel));
+        }
+        let fg = theme::lerp_color(theme::text_dim(), theme::text(), sel);
+        icon_at(ui, icon_c, glyph, 19.0, fg);
+        let font = if active { theme::semibold(11.0) } else { theme::regular(11.0) };
+        ui.painter().text(pos2(cell.center().x, cell.bottom() - 10.0), Align2::CENTER_CENTER, label, font, fg);
+        if resp.clicked() {
+            match idx {
+                0 => {
+                    app.settings_open = false;
+                    app.actions.push(Action::Go(Page::Home));
+                }
+                1 => {
+                    app.settings_open = false;
+                    app.actions.push(Action::Go(Page::Explore));
+                }
+                2 => {
+                    app.settings_open = false;
+                    app.actions.push(Action::Go(Page::Library(LibTab::Playlists)));
+                }
+                _ => app.actions.push(Action::Go(Page::Settings)),
+            }
+        }
+    }
+}
+
+pub fn set_rail(app: &mut App, rail: bool) {
+    app.sidebar_collapsed = rail != app.look().app.nav_item.rail;
+}
+
 /// The rail's width in this theme.
 pub fn rail_w(app: &App) -> f32 {
     app.look().app.nav_item.rail_px.max(60.0).max(super::titlebar::rail_min())
@@ -602,6 +663,9 @@ pub fn is_rail(app: &App) -> bool {
 
 /// How collapsed the sidebar is, 0 (full) to 1 (icon rail), eased over the toggle.
 pub fn sidebar_collapse(app: &App, ctx: &egui::Context) -> f32 {
+    if let Some(forced) = ctx.data(|d| d.get_temp::<Option<f32>>(egui::Id::unique("nav-collapse-override"))).flatten() {
+        return forced;
+    }
     let t = ctx.animate_bool_with_time(egui::Id::unique("sidebar-collapse"), is_rail(app), 0.28 * theme::speed());
     // Ease in-out: starts and lands gently in both directions.
     t * t * (3.0 - 2.0 * t)
@@ -634,8 +698,9 @@ fn logo_name(ui: &mut Ui, logo: &crate::preset::TopBarLook, accent: Color32) -> 
 /// and covers keep their column (24 pt from the left) and the labels fade and clip.
 pub fn sidebar(app: &mut App, ui: &mut Ui) {
     const ICON_X: f32 = 24.0;
+    let forced = ui.ctx().data(|d| d.get_temp::<Option<f32>>(egui::Id::unique("nav-collapse-override"))).flatten();
     let t = sidebar_collapse(app, ui.ctx());
-    let collapsed = is_rail(app);
+    let collapsed = forced.map_or_else(|| is_rail(app), |v| v >= 0.5);
     let rail_w = rail_w(app);
     let item = app.look().app.nav_item.clone();
     let idle = app.look().app.controls.idle_alpha.clamp(0.5, 1.0);
@@ -810,6 +875,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     ui.add_space(8.0);
                     if widgets::pill(ui, crate::tr!("nav-sign-in"), Some(icon::CIRCLE_USER), false).clicked() {
                         app.start_sign_in(ui.ctx());
+                        if is_narrow_mobile(ui.ctx()) {
+                            set_rail(app, true);
+                        }
                     }
                 } else {
                     ui.multiply_opacity(2.0 * t - 1.0);
@@ -844,6 +912,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 ui.painter().line_segment([plus.center() - vec2(0.0, 6.0), plus.center() + vec2(0.0, 6.0)], stroke);
                 if resp.clicked() {
                     app.actions.push(Action::NewPlaylist(Vec::new()));
+                    if is_narrow_mobile(ui.ctx()) {
+                        set_rail(app, true);
+                    }
                 }
             }
         }
@@ -871,6 +942,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             // playlists (the ones "Add to playlist" offers) and Liked Music.
             row_drag::scroll_targets(ui, &app.row_drag);
             let mut dropped = None;
+            let mut close_drawer = false;
             let shown = (0..playlists.len()).filter(|&i| !matches!(&playlists[i].target, Target::Playlist(id) if app.hidden.contains(id)));
             for i in super::collections::pinned_first(&app.pinned, playlists, shown) {
                 let c = &playlists[i];
@@ -948,16 +1020,22 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 let first = egui::Id::unique("sidebar-first-click");
                 if play.as_ref().is_some_and(|r| r.clicked()) {
                     app.actions.push(Action::PlayCollection(c.target.clone(), false));
+                    close_drawer = true;
                 } else if resp.double_clicked() && ui.data(|d| d.get_temp::<Target>(first)).as_ref() == Some(&c.target) {
                     match widgets::active_state(ui, &c.target) {
                         Some(true) => {}
                         Some(false) => app.actions.push(Action::TogglePlay),
                         None => app.actions.push(Action::PlayCollection(c.target.clone(), false)),
                     }
+                    close_drawer = true;
                 } else if resp.clicked() {
                     ui.data_mut(|d| d.insert_temp(first, c.target.clone()));
                     app.actions.push(Action::Open(c.target.clone()));
+                    close_drawer = true;
                 }
+            }
+            if close_drawer && is_narrow_mobile(ui.ctx()) {
+                set_rail(app, true);
             }
             match dropped {
                 Some((id, t)) if id == "LM" => {
@@ -1008,6 +1086,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     }
     if let Some(page) = go_to {
         app.actions.push(Action::Go(page));
+        if is_narrow_mobile(ui.ctx()) && !collapsed {
+            set_rail(app, true);
+        }
     }
 }
 
@@ -1250,13 +1331,22 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         ui.painter().rect_stroke(pill, tb.capsule[1].min(127.0), egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
     }
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        let mobile = is_narrow_mobile(ui.ctx());
+        let row_w = ui.available_width();
+        let narrow = mobile || row_w < 460.0;
+        ui.spacing_mut().item_spacing.x = if narrow { 2.0 } else { 4.0 };
         // Clear of macOS's traffic lights, should the row start under them.
         let gap = super::titlebar::left_gap(ui.ctx(), ui.max_rect(), 0.0);
         if gap > 0.0 {
             ui.add_space(gap);
         }
-        let show_logo = logo_in_bar(tb, is_rail(app), ui.available_width());
+        let mut anchor_rect = ui.max_rect().with_max_x(ui.max_rect().left());
+        if mobile {
+            let (mr, mresp) = ui.allocate_exact_size(vec2(36.0, 34.0), Sense::click());
+            sidebar_button(app, ui, mr, mresp);
+            anchor_rect = mr;
+        }
+        let show_logo = !mobile && logo_in_bar(tb, is_rail(app), ui.available_width());
         let brand = |app: &mut App, ui: &mut Ui| {
             ui.add_space(6.0);
             let accent = app.accent_color();
@@ -1272,25 +1362,30 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
         #[cfg(target_os = "macos")]
         ui.add_space((36.0 + ui.spacing().item_spacing.x) * sidebar_collapse(app, ui.ctx()));
-        let back = icon_button(ui, icon::CHEVRON_LEFT, 20.0, crate::tr!("nav-back"), false);
-        if back.clicked() {
-            app.nav_back(ui.ctx());
+        let show_back = !mobile || !app.back.is_empty() || app.search_all_shown().is_some();
+        if show_back {
+            let back = icon_button(ui, icon::CHEVRON_LEFT, 20.0, crate::tr!("nav-back"), false);
+            anchor_rect = back.rect;
+            if back.clicked() {
+                app.nav_back(ui.ctx());
+            }
         }
-        if icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
+        if !mobile && row_w >= 360.0 && icon_button(ui, icon::CHEVRON_RIGHT, 20.0, crate::tr!("nav-forward"), false).clicked() {
             app.nav_forward();
         }
-        if refresh_button(ui).clicked() {
+        if !mobile && refresh_button(ui).clicked() {
             app.refresh();
         }
         if show_logo && cfg!(target_os = "macos") {
             brand(app, ui);
         }
-        ui.add_space(12.0);
+        ui.add_space(if narrow { 6.0 } else { 12.0 });
 
         // Room for the account button, and the window buttons when they're over this row;
         // in a narrow window the box gives way rather than run under them.
-        let reserve = if in_notch { 0.0 } else { 50.0 } + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0);
-        let narrowest = if super::titlebar::custom() { 120.0 } else { 240.0 };
+        let right_edge_pad = if narrow { 8.0 } else { 20.0 };
+        let reserve = if in_notch { 0.0 } else if narrow { 42.0 } else { 50.0 } + super::titlebar::right_gap(ui.ctx(), ui.max_rect(), right_edge_pad);
+        let narrowest = if narrow { 80.0 } else if super::titlebar::custom() { 120.0 } else { 240.0 };
         let sl = &app.look().app.search_look;
         let (lead, width) = search_box_layout(
             ui.max_rect().x_range(),
@@ -1461,7 +1556,7 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 20.0));
+            ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), right_edge_pad));
             if !in_notch {
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
                 account_button(app, ui, r, resp, 18.0);
@@ -1471,13 +1566,13 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
                 widgets::loader(ui);
             }
         });
-        back.rect
+        anchor_rect
     }).inner
 }
 
 /// The account button: the picture, or the name's first letter, or a person when signed
 /// out, `radius` round in `r`; to the account's settings when clicked.
-fn account_button(app: &mut App, ui: &mut Ui, r: Rect, resp: egui::Response, radius: f32) {
+pub(super) fn account_button(app: &mut App, ui: &mut Ui, r: Rect, resp: egui::Response, radius: f32) {
     let resp = named(resp, crate::tr!("settings-account")).on_hover_cursor(egui::CursorIcon::PointingHand);
     let initial = app.account_name.as_deref().and_then(|n| n.chars().next()).unwrap_or('?');
     let scale = radius / 18.0;
@@ -1517,9 +1612,13 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
         let top = rect.left_bottom().to_vec2() + vec2(0.0, gap);
         ctx.set_transform_layer(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("suggestions")), egui::emath::TSTransform::from_translation(top) * egui::emath::TSTransform::from_scaling(0.85 + 0.15 * t) * egui::emath::TSTransform::from_translation(-top));
     }
+    let mobile = is_narrow_mobile(ctx);
+    let screen = ctx.content_rect();
+    let drop_x = if mobile { screen.left() + 10.0 } else { rect.left() };
+    let drop_w = if mobile { (screen.width() - 20.0).max(200.0) } else { rect.width() };
     egui::Area::new(egui::Id::unique("suggestions"))
         .order(egui::Order::Foreground)
-        .fixed_pos(rect.left_bottom() + vec2(0.0, gap))
+        .fixed_pos(pos2(drop_x, rect.bottom() + gap))
         // Never pushed up over the box to stay in the window: its height is capped below.
         .constrain(false)
         .show(ctx, |ui| {
@@ -1533,12 +1632,12 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
             }
             egui::Frame::new()
                 .fill(if frosted { theme::with_alpha(crate::preset::colour(&app.look().app.menu_color).unwrap_or(Color32::from_rgb(38, 34, 42)), sl.drop_alpha.unwrap_or(app.look().app.menu_look.alpha)) } else { theme::menu_fill() })
-                .corner_radius(if sl.attached { egui::CornerRadius { nw: 0, ne: 0, sw: drop_r as u8, se: drop_r as u8 } } else { egui::CornerRadius::same(drop_r as u8) })
+                .corner_radius(if !mobile && sl.attached { egui::CornerRadius { nw: 0, ne: 0, sw: drop_r as u8, se: drop_r as u8 } } else { egui::CornerRadius::same(drop_r as u8) })
                 .stroke(if sl.drop_ring > 0.0 { egui::Stroke::new(1.0, theme::glass(sl.drop_ring)) } else if frosted { ui.style().visuals.window_stroke } else { egui::Stroke::NONE })
                 .inner_margin(6)
                 .shadow(if frosted { ui.style().visuals.popup_shadow } else { egui::epaint::Shadow { offset: [0, 10], blur: 30, spread: 0, color: theme::shade(0.5) } })
                 .show(ui, |ui| {
-                    ui.set_width(rect.width() - 12.0);
+                    ui.set_width(drop_w - 12.0);
                     if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
                         app.forget_held = false;
                     }
@@ -1801,7 +1900,8 @@ fn suggestion_text(ui: &Ui, pos: Pos2, text: &str, typed: &str, width: f32) {
 // ------------------------------------------------------------------ player bar
 
 /// Where the floating bar is in its panel, `slot`: narrower than it in some themes.
-pub fn floating_rect(look: &crate::preset::Preset, slot: Rect) -> Rect {
+pub fn floating_rect(look: &crate::preset::Preset, slot: Rect, bottom_inset: f32) -> Rect {
+    let slot = slot.with_max_y((slot.bottom() - bottom_inset).max(slot.top() + 36.0));
     match look.chrome.bar_max_px {
         Some(w) if slot.width() > w => Rect::from_center_size(slot.center(), vec2(w, slot.height())),
         _ => slot,
@@ -1811,7 +1911,8 @@ pub fn floating_rect(look: &crate::preset::Preset, slot: Rect) -> Rect {
 /// The floating bar, over the page. `slot`: its panel.
 pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let look = app.look();
-    let r = floating_rect(look, slot);
+    let bottom_inset = if app.mobile_nav_shown(ui.ctx()) { 0.0 } else { crate::android_insets().1 };
+    let r = floating_rect(look, slot, bottom_inset);
     let radius = look.chrome.bar_radius.min(r.height() / 2.0);
     // Takes the pointer from the page under it, also between the buttons.
     ui.interact(r, ui.scope_id().with("bar-back"), Sense::click());
@@ -1964,7 +2065,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let look = app.look();
     let inset = if look.chrome.player_bar == crate::preset::PlayerBar::Floating { look.chrome.bar_radius.min(full.height() / 2.0) } else { 0.0 };
     let inset = inset.max(look.chrome.progress_inset);
-    let track_rect = full.shrink2(vec2(inset, 0.0));
+    let bottom_inset = if look.chrome.player_bar == crate::preset::PlayerBar::Floating || app.mobile_nav_shown(ui.ctx()) { 0.0 } else { crate::android_insets().1 };
+    let safe_full = full.with_max_y((full.bottom() - bottom_inset).max(full.top() + 36.0));
+    let mobile_bar = safe_full.width() < 560.0;
+    let track_rect = safe_full.shrink2(vec2(inset, 0.0));
     let (progress_px, progress_r, progress_thumb) = (look.chrome.progress_px, look.chrome.progress_radius, look.chrome.progress_thumb);
     let at_bottom = look.chrome.progress_at == crate::preset::ProgressAt::Bottom;
     let progress_color = crate::preset::paint(&look.chrome.progress_color, app.accent_color());
@@ -2016,7 +2120,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     // Progress line along the top edge; thickens with a knob on hover.
-    let above = look.chrome.progress_at == crate::preset::ProgressAt::AboveTransport;
+    let above = !mobile_bar && look.chrome.progress_at == crate::preset::ProgressAt::AboveTransport;
     // Over the transport, as wide as a third of the bar.
     let track_rect = if above { Rect::from_center_size(pos2(full.center().x + look.chrome.transport_shift + look.chrome.transport_shift_frac * full.width(), track_rect.center().y), vec2(look.chrome.progress_width_frac.map_or((full.width() * 0.34).clamp(220.0, 520.0), |f| (full.width() * f).max(160.0)), track_rect.height())) } else { track_rect };
     // The time sits over the line, the line coming down to make room.
@@ -2026,7 +2130,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let bar_hit = if above {
         Rect::from_min_size(pos2(track_rect.left(), edge_y - 6.0), vec2(track_rect.width(), 14.0))
     } else if at_bottom {
-        Rect::from_min_max(pos2(track_rect.left(), full.bottom() - 14.0), pos2(track_rect.right(), full.bottom()))
+        Rect::from_min_max(pos2(track_rect.left(), safe_full.bottom() - 14.0), pos2(track_rect.right(), safe_full.bottom()))
     } else {
         Rect::from_min_size(pos2(track_rect.left(), edge_y), vec2(track_rect.width(), 14.0))
     };
@@ -2181,12 +2285,15 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         app.actions.push(Action::Seek(t));
     }
 
-    let [pad_x, pad_top] = chrome.bar_pad.unwrap_or([16.0, 6.0]);
-    let row = Rect::from_min_max(pos2(full.left() + pad_x, full.top() + pad_top), pos2(full.right() - pad_x, full.bottom()));
+    let [mut pad_x, pad_top] = chrome.bar_pad.unwrap_or([16.0, 6.0]);
+    if mobile_bar {
+        pad_x = 12.0;
+    }
+    let row = Rect::from_min_max(pos2(safe_full.left() + pad_x, safe_full.top() + pad_top), pos2(safe_full.right() - pad_x, safe_full.bottom()));
     let cy = row.center().y;
-    let time_under = chrome.time_at == crate::preset::TimeAt::UnderTransport;
+    let time_under = !mobile_bar && chrome.time_at == crate::preset::TimeAt::UnderTransport;
     // Stock YouTube Music's order: the transport on the left, the song in the middle.
-    let song_middle = chrome.bar_layout == crate::preset::BarLayout::SongMiddle;
+    let song_middle = !mobile_bar && chrome.bar_layout == crate::preset::BarLayout::SongMiddle;
     let bar_scale = chrome.icon_scale.clamp(0.75, 1.5);
     let bar_rest = chrome.icon_alpha.clamp(0.5, 1.0);
 
@@ -2201,7 +2308,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let time_w = time_g.as_ref().map_or(0.0, |_| time_galley(0.0, true).size().x);
     // Where the song starts: at the left, or just right of the left-hand transport, the
     // middle of what's left then being about the bar's.
-    let art_side = chrome.thumb_px.unwrap_or(full.height() - 26.0).clamp(28.0, 64.0);
+    let art_side = chrome
+        .thumb_px
+        .unwrap_or(safe_full.height() - if mobile_bar { 22.0 } else { 26.0 })
+        .clamp(if mobile_bar { 36.0 } else { 28.0 }, if mobile_bar { 48.0 } else { 64.0 });
     let show_dislike = app.rating_settings.player_button;
     let song_tail = if show_dislike { 116.0 } else { 80.0 };
     // A disliked song keeps its red thumb: it's all that shows it, and the menu can't take it back.
@@ -2238,7 +2348,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             let block = art_side + 14.0 + song_text.min(title_w(f32::INFINITY)) + song_tail;
             (row.center().x - block / 2.0 + art_side / 2.0).max(cover_least_x(left_transport_x(fold), fold, spread, art_side))
         } else {
-            row.left() + 30.0
+            row.left() + if safe_full.width() < 500.0 { 22.0 } else { 30.0 }
         };
         // A record peeking out of the thumbnail takes room before the title.
         let song_x = art_x + art_side / 2.0 + 14.0 + chrome.disc_secs.map_or(0.0, |_| art_side * 0.46);
@@ -2285,19 +2395,44 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // rather than leave the title a few points: it was cut to "…" at the smallest size. Only
     // with the song on the left, where the room depends on the window's width alone. A disliked
     // song keeps it, alone once the heart and menu have folded away too.
-    let show_dislike = disliked || show_dislike && fold < 5 && (song_middle || mid - half - 32.0 - 116.0 - song_x >= MIN_TITLE_W);
-    let song_tail = least_tail(fold, show_dislike);
+    let show_dislike = disliked || (!mobile_bar && show_dislike && fold < 5 && (song_middle || mid - half - 32.0 - 116.0 - song_x >= MIN_TITLE_W));
+    let song_tail = if mobile_bar { 0.0 } else { least_tail(fold, show_dislike) };
+
+    // Dedicated narrow-screen mobile geometry: full-width title/artist next to cover art,
+    // plus compact right-side controls (heart, optional prev, play/pause, next, queue).
+    let mobile_queue_x = row.right() - 18.0;
+    let mobile_next_x = if track.is_some() { mobile_queue_x - 36.0 } else { row.center().x + 54.0 };
+    let mobile_play_x = if track.is_some() { mobile_next_x - 42.0 } else { row.center().x };
+    let mobile_prev_x = if track.is_none() {
+        Some(mobile_play_x - 54.0)
+    } else if safe_full.width() >= 440.0 {
+        Some(mobile_play_x - 40.0)
+    } else {
+        None
+    };
+    let mobile_heart_x = mobile_prev_x.map_or(mobile_play_x - 40.0, |px| px - 36.0);
+    let mobile_controls_left = mobile_heart_x - 18.0;
 
     // Left: now playing
     if let Some(t) = &track {
+        let mobile_art_x = row.left() + art_side / 2.0;
+        let art_x = if mobile_bar { mobile_art_x } else { art_x };
+        let x = if mobile_bar {
+            art_x + art_side / 2.0 + 10.0 + chrome.disc_secs.map_or(0.0, |_| art_side * 0.42)
+        } else {
+            song_x
+        };
         let art = Rect::from_center_size(pos2(art_x, cy), Vec2::splat(art_side));
         let thumb_r = chrome.thumb_radius.unwrap_or(theme::thumb_radius() + 1.0);
         // Under the song, sized once the title and its buttons have been placed.
         let block_slot = chrome.track_block.map(|_| ui.painter().add(egui::Shape::Noop));
-        let x = song_x;
         // With the song on the left, its buttons end before the shuffle button.
-        let room = if song_middle { middle_room } else { mid - half - 18.0 - 14.0 - song_tail - x };
-        let w = title_w(room);
+        let w = if mobile_bar {
+            (mobile_controls_left - 8.0 - x).max(40.0)
+        } else {
+            let room = if song_middle { middle_room } else { mid - half - 18.0 - 14.0 - song_tail - x };
+            title_w(room)
+        };
         // Right click on the song has everything about it, like on any song's row. Registered
         // first, so the art, title and artist links above it keep their clicks; they get the
         // same menu below.
@@ -2457,7 +2592,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let t = &app.playing_track().cloned().unwrap_or_else(|| t.clone());
         let liked = app.heard_liked();
         let text_end = tr.right().max(ax).min(x + w);
-        let lpos = pos2(text_end + 24.0, cy);
+        let lpos = if mobile_bar { pos2(mobile_heart_x, cy) } else { pos2(text_end + 24.0, cy) };
         let lr = Rect::from_center_size(lpos, Vec2::splat(36.0));
         let dpos = lpos + vec2(36.0, 0.0);
         let dr = Rect::from_center_size(dpos, Vec2::splat(34.0));
@@ -2465,7 +2600,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let kr = Rect::from_center_size(pos2(menu_x + 34.0, cy), Vec2::splat(30.0));
         if let (Some(slot), Some([a, r])) = (block_slot, chrome.track_block) {
             // Around the heart and menu, or with them folded away, the text.
-            let end = if fold < 5 { kr.right() + 4.0 } else if show_dislike { lr.right() + 4.0 } else { text_end + 12.0 };
+            let end = if !mobile_bar && fold < 5 { kr.right() + 4.0 } else if !mobile_bar && show_dislike { lr.right() + 4.0 } else { text_end + 12.0 };
             let block = Rect::from_min_max(art.min - Vec2::splat(4.0), pos2(end, art.bottom() + 4.0));
             ui.painter().set(slot, egui::epaint::RectShape::filled(block, r, theme::glass(a)));
         }
@@ -2483,7 +2618,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             widgets::context_popup(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| bar_song_menu(app, ui, t, liked, remove.as_ref()));
         }
         // Folded away in a very narrow window: a right click on the song has both.
-        if fold < 5 {
+        if (mobile_bar && !disliked) || (!mobile_bar && fold < 5) {
             let lresp = ui.interact(lr, ui.scope_id().with(("like", &t.id, app.generation)), Sense::click());
             let like_name = if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") };
             let lresp = named(lresp, like_name).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2509,18 +2644,20 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             if gesture.activate && let Some(action) = app.heard_like_action(!liked) {
                 app.actions.push(action);
             }
-            if show_dislike {
+            if !mobile_bar && show_dislike {
                 super::ratings::player_button(app, ui, dr, t, rating_size, show_like);
             }
             // Hidden at rest with the heart in the same themes; kept while its menu is open.
-            let kid = ui.scope_id().with("song-more");
-            let open_id = kid.with("open");
-            if !chrome.like_on_hover || on_song || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false)) {
-                let more = widgets::more_button(ui, kr, kid, crate::tr!("ui-song-options")).on_hover_text(crate::tr!("ui-song-options"));
-                // Up from the bar: below it is the window's edge.
-                widgets::menu_popup(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::TOP_START).show(|ui| bar_song_menu(app, ui, t, liked, remove.as_ref()));
-                let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
-                ui.data_mut(|d| d.insert_temp(open_id, open));
+            if !mobile_bar {
+                let kid = ui.scope_id().with("song-more");
+                let open_id = kid.with("open");
+                if !chrome.like_on_hover || on_song || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false)) {
+                    let more = widgets::more_button(ui, kr, kid, crate::tr!("ui-song-options")).on_hover_text(crate::tr!("ui-song-options"));
+                    // Up from the bar: below it is the window's edge.
+                    widgets::menu_popup(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).align(egui::RectAlign::TOP_START).show(|ui| bar_song_menu(app, ui, t, liked, remove.as_ref()));
+                    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
+                    ui.data_mut(|d| d.insert_temp(open_id, open));
+                }
             }
         } else if show_dislike {
             // Alone where the heart was.
@@ -2531,11 +2668,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // Centre: transport
     let accent = app.accent_color();
     // Active dots stay inside a short bar, clear of a progress line along its bottom.
-    let dot_floor = full.bottom() - 5.0 - if at_bottom { progress_px } else { 0.0 };
-    let center = pos2(if song_middle { left_transport_x(fold) } else { mid + shift }, cy) + vec2(0.0, if time_under { -9.0 } else if time_over { 12.0 } else { 0.0 });
-    let ctl = |ui: &mut Ui, dx: f32, glyph: char, name: &str, active: bool, size: f32| -> bool {
-        let r = transport_button(center, dx, size, spread);
-        let size = size * spread[1];
+    let dot_floor = safe_full.bottom() - 5.0 - if at_bottom { progress_px } else { 0.0 };
+    let center = if mobile_bar {
+        pos2(mobile_play_x, cy)
+    } else {
+        pos2(if song_middle { left_transport_x(fold) } else { mid + shift }, cy) + vec2(0.0, if time_under { -9.0 } else if time_over { 12.0 } else { 0.0 })
+    };
+    let ctl_at = |ui: &mut Ui, r: Rect, glyph: char, name: &str, active: bool, size: f32| -> bool {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
         if matches!(glyph, icon::SKIP_BACK | icon::SKIP_FORWARD) {
             child.multiply_opacity(chrome.side_alpha.clamp(0.5, 1.0));
@@ -2546,12 +2685,22 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         }
         resp.clicked()
     };
+    let ctl = |ui: &mut Ui, dx: f32, glyph: char, name: &str, active: bool, size: f32| -> bool {
+        ctl_at(ui, transport_button(center, dx, size, spread), glyph, name, active, size * spread[1])
+    };
     let (outer, inner) = transport_dx(tight);
-    let ends = fold < 4;
+    let ends = !mobile_bar && fold < 4;
     if ends && ctl(ui, -outer, icon::SHUFFLE, crate::tr!("ui-shuffle"), app.queue.shuffled(), 18.0) {
         app.toggle_shuffle();
     }
-    if ctl(ui, -inner, icon::SKIP_BACK, crate::tr!("ui-previous"), false, 22.0) {
+    if mobile_bar {
+        if let Some(px) = mobile_prev_x {
+            let r = Rect::from_center_size(pos2(px, cy), Vec2::splat(36.0));
+            if ctl_at(ui, r, icon::SKIP_BACK, crate::tr!("ui-previous"), false, 20.0) {
+                app.prev();
+            }
+        }
+    } else if ctl(ui, -inner, icon::SKIP_BACK, crate::tr!("ui-previous"), false, 22.0) {
         app.prev();
     }
     let (rep_icon, rep_on) = match app.queue.repeat {
@@ -2559,13 +2708,18 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         Repeat::All => (icon::REPEAT, true),
         Repeat::One => (icon::REPEAT_1, true),
     };
-    if ctl(ui, inner, icon::SKIP_FORWARD, crate::tr!("ui-next"), false, 22.0) {
+    if mobile_bar {
+        let r = Rect::from_center_size(pos2(mobile_next_x, cy), Vec2::splat(36.0));
+        if ctl_at(ui, r, icon::SKIP_FORWARD, crate::tr!("ui-next"), false, 20.0) {
+            app.next();
+        }
+    } else if ctl(ui, inner, icon::SKIP_FORWARD, crate::tr!("ui-next"), false, 22.0) {
         app.next();
     }
     if ends && ctl(ui, outer, rep_icon, crate::tr!("ui-repeat"), rep_on, 18.0) {
         app.queue.repeat = app.queue.repeat.next();
     }
-    let play_size = chrome.play_scale.clamp(0.8, 1.5);
+    let play_size = if mobile_bar { chrome.play_scale.clamp(0.8, 1.0) } else { chrome.play_scale.clamp(0.8, 1.5) };
     let pr = Rect::from_center_size(center, Vec2::splat(46.0 * play_size));
     let presp = ui.interact(pr, ui.scope_id().with("play"), Sense::click());
     let presp = named(presp, if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2633,6 +2787,19 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     // Right: time, volume, lyrics, queue, expand
+    if mobile_bar {
+        let qrect = Rect::from_center_size(pos2(mobile_queue_x, cy), Vec2::splat(36.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(qrect));
+        child.multiply_opacity(bar_rest);
+        let qactive = app.queue_shown();
+        if icon_button(&mut child, icon::LIST_MUSIC, 18.0 * bar_scale, &crate::tr!("player-with-shortcut", action = crate::tr!("ui-queue"), key = "Q"), qactive).clicked() {
+            app.toggle_queue();
+        }
+        if qactive {
+            ui.painter().circle_filled(pos2(qrect.center().x, (qrect.bottom() + 2.0).min(dot_floor)), 2.0, accent);
+        }
+        return;
+    }
     let mut rx = row.right();
     let size = 18.0 * bar_scale;
     // The button is the icon's size plus 16: centred, whatever the theme scales it to. No
@@ -3252,11 +3419,12 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
     let t = shown * (1.0 - ((age - hold) / theme::secs(0.4) as f32).clamp(0.0, 1.0));
     let screen = ctx.content_rect();
     let (mut clicked, mut open) = (false, false);
+    let bottom_clear = (app.bottom_chrome_height(ctx) + 16.0).max(104.0);
     egui::Area::new(egui::Id::unique("toast"))
         .order(egui::Order::Tooltip)
         .pivot(Align2::CENTER_BOTTOM)
-        // Above the player bar; in the mini player, over the strip's middle.
-        .fixed_pos(Pos2::new(screen.center().x, if screen.height() < 200.0 { screen.center().y + 22.0 } else { screen.bottom() - 104.0 } + 14.0 * (1.0 - t)))
+        // Above the player bar (and mobile bottom nav if visible); in the mini player, over the strip's middle.
+        .fixed_pos(Pos2::new(screen.center().x, if screen.height() < 200.0 { screen.center().y + 22.0 } else { screen.bottom() - bottom_clear } + 14.0 * (1.0 - t)))
         .show(ctx, |ui| {
             ui.set_opacity(t);
             let glass = app.look().app.glass.toast.filter(|_| crate::shader::glass_ready());
@@ -3278,10 +3446,11 @@ pub fn toast(app: &mut App, ctx: &egui::Context) {
                 .inner_margin(egui::Margin::symmetric(18, 12))
                 .shadow(if glass.is_some() { ui.style().visuals.popup_shadow } else { egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: theme::shade(0.45) } })
                 .show(ui, |ui| {
-                    ui.set_max_width(520.0);
+                    let max_w = (screen.width() - 56.0).clamp(180.0, 520.0);
+                    ui.set_max_width(max_w);
                     let color = crate::preset::colour(&tl.text_color).filter(|_| !theme::light()).unwrap_or_else(theme::text);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(msg.as_str()).font(theme::regular(14.0)).color(color));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(msg.as_str()).font(theme::regular(14.0)).color(color)).wrap());
                         // A link-like button after the message: Undo, or an export's Open folder.
                         let button = |ui: &mut Ui, label: &str, tip: Option<&str>| {
                             ui.add_space(10.0);

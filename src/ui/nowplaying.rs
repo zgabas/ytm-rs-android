@@ -85,7 +85,8 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             }
-            let [pad_x, pad_y] = look.now_playing.fullscreen_padding.filter(|_| app.fullscreen).unwrap_or([32.0, 20.0]);
+            let default_pad = if rect.width() < 520.0 { [16.0, 12.0] } else { [32.0, 20.0] };
+            let [pad_x, pad_y] = look.now_playing.fullscreen_padding.filter(|_| app.fullscreen).unwrap_or(default_pad);
             let area = rect.shrink2(vec2(pad_x, pad_y));
             let behind = behind_panel(app, ui.ctx(), area, now);
             backdrop(app, ui, sheet, shown, now, behind);
@@ -963,9 +964,10 @@ fn portrait_panel(look: &crate::preset::Preset, content: Rect, fullscreen: bool)
     let card_h = if np.shows_info_card(fullscreen) { info_card_room(np, content).height() + np.info_card_margin + 12.0 } else { 0.0 };
     let (above, below) = if np.info_card_top { (card_h, text_h) } else { (0.0, text_h + card_h) };
     let top_pad = (content.height() * 0.03).clamp(16.0, 48.0);
-    // Up to about half the height, but the panel under it keeps 600 points at least: a few
-    // lines even in a theme with large lyrics, in a window only just tall enough to stack.
-    let column = (content.height() * 0.48).min(content.height() - 600.0);
+    // Up to about half the height, leaving tall portrait monitors 600 points for the panel
+    // while keeping phone-sized portrait screens balanced instead of shrinking art to 100 pt.
+    let min_panel = (content.height() * 0.48).min(600.0);
+    let column = (content.height() * 0.48).min(content.height() - min_panel);
     let max_h = (column - top_pad - above - below - 16.0).max(100.0);
     let cs = &look.cover;
     // The theme's limit, but not its steps by window width: here the cover has the whole width.

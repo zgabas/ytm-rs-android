@@ -243,6 +243,7 @@ pub fn describe(e: &anyhow::Error) -> String {
 }
 
 /// Cast's control channel to a speaker.
+#[cfg(not(target_os = "android"))]
 struct Channel {
     tls: native_tls::TlsStream<TcpStream>,
     /// Bytes read but not yet a whole message.
@@ -251,6 +252,46 @@ struct Channel {
     pinged: Instant,
 }
 
+#[cfg(target_os = "android")]
+struct Channel {
+    _unused: (),
+}
+
+#[cfg(target_os = "android")]
+impl Channel {
+    fn open(_addr: SocketAddr) -> anyhow::Result<Self> {
+        bail!("Chromecast TLS is not yet available on Android")
+    }
+
+    fn connect(&mut self, _to: &str) -> anyhow::Result<()> {
+        bail!("Chromecast TLS is not yet available on Android")
+    }
+
+    fn request(&mut self, _namespace: &str, _payload: Value) -> anyhow::Result<u64> {
+        bail!("Chromecast TLS is not yet available on Android")
+    }
+
+    fn request_to(&mut self, _to: &str, _namespace: &str, _payload: &mut Value) -> anyhow::Result<u64> {
+        bail!("Chromecast TLS is not yet available on Android")
+    }
+
+    fn wait(&mut self, _pred: impl FnMut(&str, &Value) -> bool) -> anyhow::Result<Value> {
+        bail!("Chromecast TLS is not yet available on Android")
+    }
+
+    fn poll(&mut self) -> anyhow::Result<Option<(String, Value)>> {
+        Ok(None)
+    }
+
+    fn set_read_timeout(&mut self, _timeout: Duration) {
+    }
+
+    fn local_ip(&self) -> anyhow::Result<IpAddr> {
+        bail!("Chromecast TLS is not yet available on Android")
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 impl Channel {
     fn open(addr: SocketAddr) -> anyhow::Result<Self> {
         let tcp = TcpStream::connect_timeout(&addr, TIMEOUT).context("connecting")?;
@@ -287,6 +328,10 @@ impl Channel {
         payload["requestId"] = self.next_id.into();
         self.send(to, namespace, payload)?;
         Ok(self.next_id)
+    }
+
+    fn local_ip(&self) -> anyhow::Result<IpAddr> {
+        Ok(self.tls.get_ref().local_addr()?.ip())
     }
 
     /// The next message, if one comes within the read timeout. Answers the speaker's
@@ -464,7 +509,7 @@ impl Session {
         let app_session = app["sessionId"].as_str().unwrap_or_default().to_owned();
         ch.connect(&transport)?;
 
-        let local = ch.tls.get_ref().local_addr()?.ip();
+        let local = ch.local_ip()?;
         let server = Server::start(local, speaker.addr.ip())?;
         let mut session = Self { ch, app_session, transport, server, client: None, load_request: 0, volume };
         session.client = Some(session.load(0, &AtomicBool::new(false))?);

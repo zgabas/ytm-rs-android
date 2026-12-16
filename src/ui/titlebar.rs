@@ -376,7 +376,9 @@ fn paint_notch(painter: &egui::Painter, body: Rect, side: Side, fill: Color32) {
 /// The top margin above a row `row` tall at the top of the window: `normal`, or with the
 /// app's title bar what centres it on the window buttons' line.
 pub fn top_margin(normal: i8, row: f32) -> i8 {
-    if own_row() { ((HEIGHT - row) / 2.0).round() as i8 } else { normal }
+    let base = if own_row() { ((HEIGHT - row) / 2.0).round() as i32 } else { i32::from(normal) };
+    let extra = if cfg!(target_os = "android") { crate::android_insets().0.round() as i32 } else { 0 };
+    (base + extra).clamp(0, i32::from(i8::MAX)) as i8
 }
 
 /// How much of `row` (a strip along the top) the window buttons cover from its right.

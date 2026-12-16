@@ -4,14 +4,20 @@
 //! The combinations live in `hotkeys.json` in the app data folder, one readable string
 //! each (`"shift+alt+KeyP"`).
 
+#[cfg(not(target_os = "android"))]
 use std::fs;
+#[cfg(not(target_os = "android"))]
 use std::path::Path;
 
+#[cfg(not(target_os = "android"))]
 use crossbeam_channel::{Receiver, unbounded};
+#[cfg(not(target_os = "android"))]
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+#[cfg(not(target_os = "android"))]
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_os = "android"))]
 const FILE: &str = "hotkeys.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +34,7 @@ pub enum Cmd {
     OpenSettings,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Cmd {
     pub const GLOBAL: [Cmd; 8] = [Self::TogglePlay, Self::Next, Self::Prev, Self::VolumeUp, Self::VolumeDown, Self::Recognize, Self::ToggleWindow, Self::SwitchDevice];
 
@@ -51,6 +58,7 @@ impl Cmd {
 }
 
 /// The combination for each command. A file missing one gets the default for it.
+#[cfg(not(target_os = "android"))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Bindings {
@@ -72,6 +80,7 @@ pub struct Bindings {
     off: Vec<Cmd>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Default for Bindings {
     fn default() -> Self {
         let combo = |key: &str| format!("shift+alt+{key}");
@@ -94,6 +103,7 @@ impl Default for Bindings {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Bindings {
     pub fn get(&self, cmd: Cmd) -> &str {
         match cmd {
@@ -166,11 +176,13 @@ impl Bindings {
 
 /// Without Ctrl, Alt or the system key, a combination would take a plain key or a
 /// capital letter away from every app.
+#[cfg(not(target_os = "android"))]
 pub fn safe_to_grab(mods: Modifiers) -> bool {
     mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
 }
 
 /// F13 to F24 type nothing, so they can be a shortcut on their own.
+#[cfg(not(target_os = "android"))]
 pub fn safe_alone(key: Code) -> bool {
     use Code::*;
     matches!(key, F13 | F14 | F15 | F16 | F17 | F18 | F19 | F20 | F21 | F22 | F23 | F24)
@@ -178,6 +190,7 @@ pub fn safe_alone(key: Code) -> bool {
 
 /// The keycaps for a saved combination (`["Alt", "Shift", "P"]`). One that doesn't
 /// parse shows as it's written, so the file's mistake can be found.
+#[cfg(not(target_os = "android"))]
 pub fn keycaps(combo: &str) -> Vec<String> {
     if combo.is_empty() {
         return Vec::new();
@@ -198,6 +211,7 @@ pub fn keycaps(combo: &str) -> Vec<String> {
     caps
 }
 
+#[cfg(not(target_os = "android"))]
 fn key_name(key: Code) -> String {
     #[cfg(windows)]
     if let Some(symbol) = layout::symbol(key, layout::active()) {
@@ -280,6 +294,7 @@ pub mod layout {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub struct GlobalHotkeys {
     manager: GlobalHotKeyManager,
     events: Receiver<GlobalHotKeyEvent>,
@@ -287,6 +302,7 @@ pub struct GlobalHotkeys {
     failed: Vec<Cmd>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl GlobalHotkeys {
     /// `wake` runs on every press: egui draws no frames on its own while the window is
     /// minimized or hidden, so nothing would read the press until it was shown again.
@@ -350,6 +366,7 @@ impl GlobalHotkeys {
 
 /// Whether `cmd` is to be registered: not when it's unset or switched off, nor while
 /// `away`, apart from Show or hide the window.
+#[cfg(not(target_os = "android"))]
 fn wanted(bindings: &Bindings, cmd: Cmd, away: bool) -> bool {
     let set = !bindings.get(cmd).is_empty() && bindings.enabled && bindings.is_on(cmd);
     set && (!away || cmd == Cmd::ToggleWindow)
