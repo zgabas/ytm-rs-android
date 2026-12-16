@@ -3243,6 +3243,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.settle_now();
+        self.audio.send(crate::audio::AudioCmd::Stop);
+        #[cfg(target_os = "android")]
+        crate::android_jni::stop_media_service();
         if let (Some(bg), Some(gl)) = (&self.bg, gl) {
             bg.destroy(gl);
             crate::shader::destroy_glass(gl);

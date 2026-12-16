@@ -180,6 +180,20 @@ pub fn media_set_enabled(enabled: bool) {
     }
 }
 
+pub fn stop_media_service() {
+    if let Err(e) = with_bridge_class(|env, context, cls| {
+        env.call_static_method(
+            cls,
+            "stopMediaService",
+            "(Landroid/content/Context;)V",
+            &[JValue::Object(context)],
+        )?;
+        Ok(())
+    }) {
+        log::warn!("android_jni: stopMediaService failed: {e:#}");
+    }
+}
+
 pub fn media_update_metadata(title: &str, artist: &str, album: &str, cover_path: &str, duration_ms: i64) {
     if let Err(e) = with_bridge_class(|env, context, cls| {
         let j_title = env.new_string(title)?;

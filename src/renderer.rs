@@ -49,7 +49,11 @@ pub fn retry_args(args: impl Iterator<Item = std::ffi::OsString>, on: Renderer) 
 /// isn't checked for here: eframe finds out while making its own, and `main` then
 /// relaunches on OpenGL. Checking first cost every wgpu launch a second GPU instance.
 pub fn init(data_dir: &Path) -> Renderer {
-    let r = pick(retry(), data_dir);
+    let r = if cfg!(target_os = "android") {
+        Renderer::OpenGl
+    } else {
+        pick(retry(), data_dir)
+    };
     let _ = ACTIVE.set(r);
     r
 }
@@ -64,6 +68,9 @@ pub fn active() -> Renderer {
 }
 
 pub fn load(data_dir: &Path) -> Renderer {
+    if cfg!(target_os = "android") {
+        return Renderer::OpenGl;
+    }
     match std::fs::read_to_string(data_dir.join("renderer")).unwrap_or_default().trim() {
         "wgpu" => Renderer::Wgpu,
         _ => Renderer::OpenGl,

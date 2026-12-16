@@ -5,12 +5,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -68,9 +73,63 @@ public final class MediaPlaybackService extends Service {
     private static boolean sLoading;
     private static boolean sLiked;
     private static boolean sSessionEnabled = true;
+    private static Context sAppContext;
+    private static AudioManager sAudioManager;
+    private static AudioFocusRequest sFocusRequest;
+    private static boolean sHasAudioFocus;
+    private static boolean sPausedByFocusLoss;
+
+    private static final AudioManager.OnAudioFocusChangeListener FOCUS_LISTENER = focusChange -> {
+        Context appCtx;
+        boolean pauseNow = false;
+        boolean resumeNow = false;
+        boolean abandon = false;
+        synchronized (LOCK) {
+            appCtx = sAppContext;
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                sHasAudioFocus = false;
+                sPausedByFocusLoss = false;
+                abandon = true;
+                if (sPlaying) {
+                    sPlaying = false;
+                }
+                pauseNow = true;
+            } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                sHasAudioFocus = false;
+                if (sPlaying) {
+                    sPausedByFocusLoss = true;
+                    sPlaying = false;
+                    pauseNow = true;
+                }
+            } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                sHasAudioFocus = true;
+                if (sPausedByFocusLoss) {
+                    sPausedByFocusLoss = false;
+                    sPlaying = true;
+                    resumeNow = true;
+                }
+            }
+        }
+        if (abandon && appCtx != null) {
+            abandonAudioFocus(appCtx);
+        }
+        if (pauseNow) {
+            AndroidBridge.nativeOnMediaEvent(EVT_PAUSE, 0L);
+            if (appCtx != null) {
+                dispatchRefresh(appCtx);
+            }
+        } else if (resumeNow) {
+            AndroidBridge.nativeOnMediaEvent(EVT_PLAY, 0L);
+            if (appCtx != null) {
+                dispatchRefresh(appCtx);
+            }
+        }
+    };
 
     private MediaSession session;
     private NotificationManager notifManager;
+    private BroadcastReceiver noisyReceiver;
+    private boolean noisyRegistered;
     private boolean isForeground;
 
     public static void updateMetadata(
@@ -133,10 +192,17 @@ public final class MediaPlaybackService extends Service {
             long durationMs,
             boolean liked
     ) {
+        Context appCtx = context.getApplicationContext();
         boolean shouldAskNotifPerm = false;
+        boolean needFocus = false;
         synchronized (LOCK) {
+            sAppContext = appCtx;
             if (!sPlaying && playing && sSessionEnabled) {
                 shouldAskNotifPerm = true;
+            }
+            if (playing) {
+                sPausedByFocusLoss = false;
+                needFocus = !sHasAudioFocus;
             }
             sPlaying = playing;
             sLoading = loading;
@@ -146,10 +212,13 @@ public final class MediaPlaybackService extends Service {
             }
             sLiked = liked;
         }
+        if (needFocus) {
+            requestAudioFocus(appCtx);
+        }
         if (shouldAskNotifPerm) {
             NotificationPermissionActivity.requestIfNeeded(context);
         }
-        dispatchRefresh(context.getApplicationContext());
+        dispatchRefresh(appCtx);
     }
 
     public static void setEnabled(Context context, boolean enabled) {
@@ -165,11 +234,14 @@ public final class MediaPlaybackService extends Service {
     }
 
     public static void stopService(Context context) {
+        Context appCtx = context.getApplicationContext();
         synchronized (LOCK) {
+            sAppContext = appCtx;
             sPlaying = false;
             sLoading = false;
+            sPausedByFocusLoss = false;
         }
-        Context appCtx = context.getApplicationContext();
+        abandonAudioFocus(appCtx);
         MediaPlaybackService svc = instance;
         if (svc != null) {
             MAIN.post(svc::shutdownService);
@@ -336,6 +408,39 @@ public final class MediaPlaybackService extends Service {
             }
         });
         session.setActive(true);
+        synchronized (LOCK) {
+            sAppContext = getApplicationContext();
+        }
+        noisyReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (!AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent != null ? intent.getAction() : null)) {
+                    return;
+                }
+                boolean wasPlaying;
+                synchronized (LOCK) {
+                    wasPlaying = sPlaying;
+                    sPlaying = false;
+                    sPausedByFocusLoss = false;
+                }
+                if (wasPlaying) {
+                    abandonAudioFocus(getApplicationContext());
+                    AndroidBridge.nativeOnMediaEvent(EVT_PAUSE, 0L);
+                    refreshState();
+                }
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(noisyReceiver, filter);
+            }
+            noisyRegistered = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to register noisy receiver", t);
+        }
     }
 
     @Override
@@ -361,8 +466,29 @@ public final class MediaPlaybackService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        synchronized (LOCK) {
+            sPlaying = false;
+            sLoading = false;
+            sPausedByFocusLoss = false;
+        }
+        abandonAudioFocus(getApplicationContext());
+        AndroidBridge.nativeOnMediaEvent(EVT_PAUSE, 0L);
+        shutdownService();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         instance = null;
+        if (noisyRegistered && noisyReceiver != null) {
+            try {
+                unregisterReceiver(noisyReceiver);
+            } catch (Throwable ignored) {
+            }
+            noisyRegistered = false;
+        }
+        abandonAudioFocus(getApplicationContext());
         if (session != null) {
             try {
                 session.setActive(false);
@@ -398,6 +524,76 @@ public final class MediaPlaybackService extends Service {
             }
         }
         stopSelf();
+    }
+
+    private static void requestAudioFocus(Context context) {
+        try {
+            AudioManager am;
+            AudioFocusRequest req;
+            synchronized (LOCK) {
+                if (sAudioManager == null) {
+                    sAudioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+                }
+                am = sAudioManager;
+                if (am == null) {
+                    return;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && sFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build();
+                    sFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(true)
+                            .setWillPauseWhenDucked(false)
+                            .setOnAudioFocusChangeListener(FOCUS_LISTENER, MAIN)
+                            .build();
+                }
+                req = sFocusRequest;
+            }
+            int result;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                result = am.requestAudioFocus(req);
+            } else {
+                result = am.requestAudioFocus(
+                        FOCUS_LISTENER,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN
+                );
+            }
+            synchronized (LOCK) {
+                sHasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "requestAudioFocus failed", t);
+        }
+    }
+
+    private static void abandonAudioFocus(Context context) {
+        try {
+            AudioManager am;
+            AudioFocusRequest req;
+            synchronized (LOCK) {
+                am = sAudioManager;
+                if (am == null && context != null) {
+                    am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+                    sAudioManager = am;
+                }
+                req = sFocusRequest;
+                sHasAudioFocus = false;
+            }
+            if (am == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+                am.abandonAudioFocusRequest(req);
+            } else {
+                am.abandonAudioFocus(FOCUS_LISTENER);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "abandonAudioFocus failed", t);
+        }
     }
 
     private void ensureChannel() {

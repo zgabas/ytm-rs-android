@@ -2450,7 +2450,7 @@ impl SettingsTab {
         if cfg!(target_os = "android") {
             [
                 (tr!("settings-group-listening"), &[Playback, Sound, Equalizer, Lyrics, Videos, Content]),
-                (tr!("settings-group-look"), &[Themes, Appearance, AppIcon]),
+                (tr!("settings-group-look"), &[Themes, Appearance]),
                 (tr!("settings-group-accounts"), &[Account, Connections]),
                 (tr!("settings-group-app"), &[General, Downloads, Advanced, About]),
             ]
@@ -2462,6 +2462,10 @@ impl SettingsTab {
                 (tr!("settings-group-app"), &[General, Downloads, Shortcuts, Advanced, About]),
             ]
         }
+    }
+
+    fn is_available(self) -> bool {
+        Self::groups().iter().any(|(_, tabs)| tabs.contains(&self))
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -2747,7 +2751,7 @@ fn restart_reasons(app: &App) -> Vec<&'static str> {
     if cfg!(target_os = "linux") && super::titlebar::Choice::load(dir).own_here() != super::titlebar::custom() && std::env::var_os("YTM_NATIVE_TITLEBAR").is_none() {
         why.push(tr!("settings-title-bar-restart-desc"));
     }
-    if app.wgpu_renderer != (renderer::active() == Renderer::Wgpu) {
+    if !cfg!(target_os = "android") && app.wgpu_renderer != (renderer::active() == Renderer::Wgpu) {
         why.push(tr!("settings-renderer-restart-desc"));
     }
     #[cfg(windows)]
@@ -2788,7 +2792,7 @@ fn settings_body(app: &mut App, ui: &mut Ui, rect: Rect) {
         egui::Frame::new().inner_margin(egui::Margin { left: side, right: side, top: 0, bottom: 0 }).show(ui, |ui| {
             ui.set_width(col);
             if filtering() {
-                for tab in SettingsTab::ALL {
+                for tab in SettingsTab::ALL.into_iter().filter(|t| t.is_available()) {
                     FILTER.with_borrow_mut(|f| f.tab = tab.label());
                     settings_tab(app, ui, tab);
                 }
@@ -2803,6 +2807,9 @@ fn settings_body(app: &mut App, ui: &mut Ui, rect: Rect) {
                     });
                 }
             } else {
+                if !app.settings_tab.is_available() {
+                    app.settings_tab = SettingsTab::Playback;
+                }
                 FILTER.with_borrow_mut(|f| f.tab = app.settings_tab.label());
                 settings_tab(app, ui, app.settings_tab);
             }
@@ -2856,12 +2863,15 @@ fn settle_room(ctx: &egui::Context, needed: f32, fill: f32, h: f32) -> f32 {
 
 /// Picking a category ends a search: it's where you were looking to go.
 fn settings_open(app: &mut App, tab: SettingsTab) {
-    app.settings_tab = tab;
+    app.settings_tab = if tab.is_available() { tab } else { SettingsTab::Playback };
     app.settings_query.clear();
     app.settings_page = true;
 }
 
 fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
+    if !tab.is_available() {
+        return;
+    }
     match tab {
         SettingsTab::Playback => {
             settings_playback(app, ui);
@@ -4466,20 +4476,22 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
         }
-        let api = crate::renderer::api_name();
-        let title = tr!("settings-draw-with", api = api);
-        let desc = tr!("extra-renderer-desc", api = api);
-        setting_row(ui, &title, Some(&desc), |ui| {
-            if toggle(ui, &mut app.wgpu_renderer, &title).changed() {
-                use crate::renderer::Renderer;
-                let r = if app.wgpu_renderer { Renderer::Wgpu } else { Renderer::OpenGl };
-                if let Err(e) = crate::renderer::save(app.backend.data_dir(), r) {
-                    log::warn!("renderer: couldn't save the setting: {e}");
+        if !cfg!(target_os = "android") {
+            let api = crate::renderer::api_name();
+            let title = tr!("settings-draw-with", api = api);
+            let desc = tr!("extra-renderer-desc", api = api);
+            setting_row(ui, &title, Some(&desc), |ui| {
+                if toggle(ui, &mut app.wgpu_renderer, &title).changed() {
+                    use crate::renderer::Renderer;
+                    let r = if app.wgpu_renderer { Renderer::Wgpu } else { Renderer::OpenGl };
+                    if let Err(e) = crate::renderer::save(app.backend.data_dir(), r) {
+                        log::warn!("renderer: couldn't save the setting: {e}");
+                    }
                 }
-            }
-        });
-        if cfg!(windows) {
+            });
             divider(ui);
+        }
+        if cfg!(windows) {
             let title = tr!("settings-disable-rtss");
             let desc = tr!("settings-disable-rtss-desc");
             setting_row(ui, title, Some(desc), |ui| {
@@ -4489,8 +4501,8 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
                     log::warn!("rtss: couldn't save the setting: {e}");
                 }
             });
+            divider(ui);
         }
-        divider(ui);
         setting_row(ui, tr!("settings-settings-file"), Some(tr!("settings-settings-file-desc")), |ui| {
             if pill(ui, tr!("settings-import-settings"), None, false).clicked() {
                 app.pick_settings_import(ui.ctx());
@@ -6110,20 +6122,32 @@ fn step_slider(ui: &mut Ui, v: &mut f32, range: (f32, f32, f32), from: Option<f3
 
 /// [`step_slider`] with the fill's start and the double-click's home apart.
 fn step_slider_home(ui: &mut Ui, v: &mut f32, (lo, hi, step): (f32, f32, f32), fill_from: Option<f32>, home: Option<f32>, text: impl Fn(f32) -> String, name: &str) -> egui::Response {
+    let ltr = ui.layout().main_dir() == egui::Direction::LeftToRight;
     let label = |ui: &mut Ui, g: std::sync::Arc<egui::Galley>, w: Option<f32>, color: Color32| {
         let (rect, _) = ui.allocate_exact_size(vec2(w.unwrap_or(g.size().x), 26.0), Sense::hover());
-        ui.painter().galley(pos2(rect.right() - g.size().x, rect.center().y - g.size().y / 2.0), g, color);
+        let x = if ltr { rect.left() } else { rect.right() - g.size().x };
+        ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, color);
     };
     let end = |ui: &Ui, v: f32| widgets::galley(ui, &text(v), theme::regular(12.0), theme::text_dim(), 60.0);
     let (hi_g, lo_g) = (end(ui, hi), end(ui, lo));
-    label(ui, widgets::galley(ui, &text(*v), theme::semibold(13.0), theme::text(), 60.0), Some(40.0), theme::text());
+    let val_g = widgets::galley(ui, &text(*v), theme::semibold(13.0), theme::text(), 60.0);
+    let val_w = Some(val_g.size().x.max(40.0));
+    label(ui, val_g, val_w, theme::text());
     ui.add_space(6.0);
-    label(ui, hi_g, None, theme::text_dim());
-    // Shorter where the row hasn't the room (a narrow window), not over its description.
-    let width = (ui.available_width() - lo_g.size().x - 2.0 * ui.spacing().item_spacing.x).clamp(60.0, 170.0);
-    let resp = slider_track_home(ui, v, (lo, hi, step), fill_from, home, width, name);
-    label(ui, lo_g, None, theme::text_dim());
-    resp
+    if ltr {
+        label(ui, lo_g, None, theme::text_dim());
+        let width = (ui.available_width() - hi_g.size().x - 2.0 * ui.spacing().item_spacing.x).clamp(60.0, 170.0);
+        let resp = slider_track_home(ui, v, (lo, hi, step), fill_from, home, width, name);
+        label(ui, hi_g, None, theme::text_dim());
+        resp
+    } else {
+        label(ui, hi_g, None, theme::text_dim());
+        // Shorter where the row hasn't the room (a narrow window), not over its description.
+        let width = (ui.available_width() - lo_g.size().x - 2.0 * ui.spacing().item_spacing.x).clamp(60.0, 170.0);
+        let resp = slider_track_home(ui, v, (lo, hi, step), fill_from, home, width, name);
+        label(ui, lo_g, None, theme::text_dim());
+        resp
+    }
 }
 
 /// Room for a step slider in a settings row: its value, its ends and the track.
@@ -6809,5 +6833,46 @@ mod pinned_device_tests {
         assert_eq!(ids(Some(&(Destination::Local(Some("b".into())), "USB Headset".into()))), ["a", "c"]);
         // A pin on something that isn't a listed card hides nothing.
         assert_eq!(ids(Some(&(Destination::Local(None), String::new()))), ["a", "b", "c"]);
+    }
+}
+
+#[cfg(test)]
+mod slider_layout_tests {
+    use egui::{Align, Direction, Layout, Pos2, RawInput, Rect, Shape, UiBuilder, vec2};
+
+    use super::step_slider_home;
+
+    fn text_x(shapes: &[egui::epaint::ClippedShape], label: &str) -> f32 {
+        shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.pos.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing slider label {label:?}"))
+    }
+
+    #[test]
+    fn step_slider_keeps_low_left_and_high_right_in_ltr_and_rtl() {
+        let ctx = egui::Context::default();
+        for dir in [Direction::LeftToRight, Direction::RightToLeft] {
+            let layout = if dir == Direction::LeftToRight {
+                Layout::left_to_right(Align::Center).with_main_wrap(true)
+            } else {
+                Layout::right_to_left(Align::Center)
+            };
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 120.0))), ..Default::default() };
+            let mut val = 1.0_f32;
+            let mut track_cx = 0.0_f32;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 40.0))).layout(layout));
+                let resp = step_slider_home(&mut child, &mut val, (0.5, 2.0, 0.05), Some(1.0), Some(1.0), |v| format!("{v}x"), "speed");
+                track_cx = resp.rect.center().x;
+            });
+            out.textures_delta.clear();
+            let lo_x = text_x(&out.shapes, "0.5x");
+            let hi_x = text_x(&out.shapes, "2x");
+            assert!(lo_x < track_cx && track_cx < hi_x, "dir={dir:?} expected lo({lo_x}) < track({track_cx}) < hi({hi_x})");
+        }
     }
 }

@@ -2167,7 +2167,10 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     }
     // While dragging, only the drop place should show. Not from the press: the row's drag
     // grip counts as dragged from then, which hid a hover-only ⋮ before its click landed.
-    let hovered = pointer_on(&base) && (ui.ctx().dragged_id().is_none() || !ui.input(|i| i.pointer.is_decidedly_dragging()));
+    // Touch scrolling moves the pointer over every row under the finger, so ignore pointer
+    // hover on touchscreens instead of flashing row highlights and empty heart icons.
+    let touch = cfg!(target_os = "android") || ui.input(|i| i.any_touches());
+    let hovered = !touch && pointer_on(&base) && (ui.ctx().dragged_id().is_none() || !ui.input(|i| i.pointer.is_decidedly_dragging()));
     let like_on_hover = !o.pick && o.selected.is_none();
     let (rating, show_rating, dimmed) = super::ratings::row(ui, t, o.liked, hovered && like_on_hover);
     let rating = rating.filter(|r| show_rating && (*r != SongRating::Indifferent || like_on_hover));
@@ -2329,7 +2332,7 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
         }
         tip_if_elided(ui, ar, &g, &album.name);
     }
-    if let Some(rating) = rating {
+    if let Some(rating) = rating.filter(|r| !touch || *r != SongRating::Indifferent) {
         let label = match rating {
             SongRating::Like => crate::tr!("ui-unlike"),
             SongRating::Dislike => crate::tr!("ui-remove-dislike"),
@@ -2339,7 +2342,8 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
         let button = named(ui.interact(slot, base.id.with(("rating", label)), Sense::click()), label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let gesture = super::ratings::like_gesture(ui, &button, super::ratings::rating_id(t), rating == SongRating::Like, None);
-        let highlighted = button.hovered() || button.has_focus();
+        let btn_hovered = (!touch && button.hovered()) || button.is_pointer_button_down_on();
+        let highlighted = btn_hovered || button.has_focus();
         if rating != SongRating::Indifferent || hovered || button.has_focus() {
             if rating == SongRating::Dislike {
                 if highlighted && theme::light() {
@@ -2352,7 +2356,7 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
                 let ink = if !highlighted { dim } else if theme::light() { theme::text() } else { Color32::WHITE };
                 let fill = if rating == SongRating::Like { ink } else { theme::text_dim() };
                 // The pointer only: keyboard focus has its ring, and a filled heart would read as liked.
-                let filled = if rating == SongRating::Like || button.hovered() { 1.0 } else { 0.0 };
+                let filled = if rating == SongRating::Like || btn_hovered { 1.0 } else { 0.0 };
                 super::ratings::unlike_heart(ui, slot.center(), 14.0, filled, ink, fill, gesture.progress);
             }
             focus_ring(ui, &button, slot, 13.0);
@@ -2372,7 +2376,7 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     }
     // Not `hovered`: the queue's drag grip counts as dragged from the press, which would hide
     // the × before the click lands. The queue leaves it out once a drag has really started.
-    match o.queue_remove.filter(|_| pointer_on(&base)) {
+    match o.queue_remove.filter(|_| touch || pointer_on(&base)) {
         Some(i) => {
             let x = Rect::from_center_size(pos2(right - 14.0, cy), Vec2::splat(28.0));
             let xr = named(ui.interact(x, base.id.with("rm"), Sense::click()), crate::tr!("ui-remove-queue")).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2394,10 +2398,10 @@ pub fn track_row_with_artist_links(ui: &mut Ui, t: &Track, o: &RowOpts, video_id
     // Hidden at rest in some themes, not gone: it's there on hover, and right click opens the same menu.
     let more_id = base.id.with("more");
     let open_id = more_id.with("open");
-    if !rl.hover_menu || hovered || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false)) {
+    if touch || !rl.hover_menu || hovered || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false)) {
         let more = more_button(ui, more_rect, more_id, crate::tr!("ui-song-options"));
         menu_popup(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| song_menu(ui, t, None, o.liked, o.remove.as_ref(), o.queue_remove, acts));
-        if rl.hover_menu {
+        if rl.hover_menu && !touch {
             let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
             ui.data_mut(|d| d.insert_temp(open_id, open));
         }
