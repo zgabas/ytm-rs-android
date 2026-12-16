@@ -2413,23 +2413,72 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     let show_dislike = disliked || (!mobile_bar && show_dislike && fold < 5 && (song_middle || mid - half - 32.0 - 116.0 - song_x >= MIN_TITLE_W));
     let song_tail = if mobile_bar { 0.0 } else { least_tail(fold, show_dislike) };
 
-    // Dedicated narrow-screen mobile geometry: full-width title/artist next to cover art,
-    // plus compact right-side controls (heart, optional prev, play/pause, next, queue).
+    // Dedicated narrow-screen mobile geometry:
+    // - Collapsed mini-player (`!np_mobile`): art + title/artist on the left, compact controls on the right.
+    // - Open Now Playing (`np_mobile`): full centered transport (Shuffle, Prev, Play, Next, Repeat)
+    //   flanked by Heart on the left and Queue on the right (art & title already fill the screen above).
+    let np_mobile = mobile_bar && app.np_open;
+    let np_step = ((row.width() - 96.0) / 4.2).clamp(38.0, 52.0);
     let mobile_queue_x = row.right() - 18.0;
-    let mobile_next_x = if track.is_some() { mobile_queue_x - 36.0 } else { row.center().x + 54.0 };
-    let mobile_play_x = if track.is_some() { mobile_next_x - 42.0 } else { row.center().x };
-    let mobile_prev_x = if track.is_none() {
+    let mobile_next_x = if np_mobile {
+        row.center().x + np_step
+    } else if track.is_some() {
+        mobile_queue_x - 36.0
+    } else {
+        row.center().x + 54.0
+    };
+    let mobile_play_x = if np_mobile {
+        row.center().x
+    } else if track.is_some() {
+        mobile_next_x - 42.0
+    } else {
+        row.center().x
+    };
+    let mobile_prev_x = if np_mobile {
+        Some(row.center().x - np_step)
+    } else if track.is_none() {
         Some(mobile_play_x - 54.0)
     } else if safe_full.width() >= 440.0 {
         Some(mobile_play_x - 40.0)
     } else {
         None
     };
-    let mobile_heart_x = mobile_prev_x.map_or(mobile_play_x - 40.0, |px| px - 36.0);
+    let mobile_shuffle_x = np_mobile.then_some(row.center().x - np_step * 1.95);
+    let mobile_repeat_x = np_mobile.then_some(row.center().x + np_step * 1.95);
+    let mobile_heart_x = if np_mobile {
+        row.left() + 18.0
+    } else {
+        mobile_prev_x.map_or(mobile_play_x - 40.0, |px| px - 36.0)
+    };
     let mobile_controls_left = mobile_heart_x - 18.0;
 
     // Left: now playing
     if let Some(t) = &track {
+        if np_mobile {
+            // In mobile Now Playing the screen above already displays art and track info;
+            // keep the Heart button on the far left of the transport bar.
+            let t = &app.playing_track().cloned().unwrap_or_else(|| t.clone());
+            let liked = app.heard_liked();
+            let lpos = pos2(mobile_heart_x, cy);
+            let lr = Rect::from_center_size(lpos, Vec2::splat(36.0));
+            let lresp = ui.interact(lr, ui.scope_id().with(("like", &t.id, app.generation)), Sense::click());
+            let like_name = if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") };
+            let lresp = named(lresp, like_name).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let gesture = super::ratings::like_gesture(ui, &lresp, (), liked, None);
+            let lh = theme::anim_bool(ui.ctx(), lresp.id.with("h"), lresp.hovered(), 0.15);
+            let pop = theme::anim_bool(ui.ctx(), ("liked", &t.id), liked, 0.3);
+            ui.painter().circle_filled(lpos, 18.0, theme::glass(0.1 * lh));
+            let size = 19.0 * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
+            let idle = theme::lerp_color(theme::text_dim(), theme::text(), lh);
+            let outline = theme::lerp_color(idle, theme::RED, pop);
+            super::ratings::unlike_heart(ui, lpos, size, pop, outline, theme::RED, gesture.progress);
+            if gesture.hint {
+                super::ratings::unlike_hint(ui, &lresp);
+            }
+            if gesture.activate && let Some(action) = app.heard_like_action(!liked) {
+                app.actions.push(action);
+            }
+        } else {
         let mobile_art_x = row.left() + art_side / 2.0;
         let art_x = if mobile_bar { mobile_art_x } else { art_x };
         let x = if mobile_bar {
@@ -2678,6 +2727,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             // Alone where the heart was.
             super::ratings::player_button(app, ui, lr, t, 19.0, true);
         }
+        }
     }
 
     // Centre: transport
@@ -2705,7 +2755,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     };
     let (outer, inner) = transport_dx(tight);
     let ends = !mobile_bar && fold < 4;
-    if ends && ctl(ui, -outer, icon::SHUFFLE, crate::tr!("ui-shuffle"), app.queue.shuffled(), 18.0) {
+    if mobile_bar {
+        if let Some(sx) = mobile_shuffle_x {
+            let r = Rect::from_center_size(pos2(sx, cy), Vec2::splat(36.0));
+            if ctl_at(ui, r, icon::SHUFFLE, crate::tr!("ui-shuffle"), app.queue.shuffled(), 18.0) {
+                app.toggle_shuffle();
+            }
+        }
+    } else if ends && ctl(ui, -outer, icon::SHUFFLE, crate::tr!("ui-shuffle"), app.queue.shuffled(), 18.0) {
         app.toggle_shuffle();
     }
     if mobile_bar {
@@ -2731,7 +2788,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     } else if ctl(ui, inner, icon::SKIP_FORWARD, crate::tr!("ui-next"), false, 22.0) {
         app.next();
     }
-    if ends && ctl(ui, outer, rep_icon, crate::tr!("ui-repeat"), rep_on, 18.0) {
+    if mobile_bar {
+        if let Some(rx) = mobile_repeat_x {
+            let r = Rect::from_center_size(pos2(rx, cy), Vec2::splat(36.0));
+            if ctl_at(ui, r, rep_icon, crate::tr!("ui-repeat"), rep_on, 18.0) {
+                app.queue.repeat = app.queue.repeat.next();
+            }
+        }
+    } else if ends && ctl(ui, outer, rep_icon, crate::tr!("ui-repeat"), rep_on, 18.0) {
         app.queue.repeat = app.queue.repeat.next();
     }
     let play_size = if mobile_bar { chrome.play_scale.clamp(0.8, 1.0) } else { chrome.play_scale.clamp(0.8, 1.5) };
@@ -3181,6 +3245,19 @@ pub fn queue_drawer(app: &mut App, ui: &mut Ui) {
                     } else {
                         app.queue.sel.start();
                     }
+                }
+            }
+            if !picking {
+                let (rep_icon, rep_on) = match app.queue.repeat {
+                    Repeat::Off => (icon::REPEAT, false),
+                    Repeat::All => (icon::REPEAT, true),
+                    Repeat::One => (icon::REPEAT_1, true),
+                };
+                if icon_button(ui, rep_icon, 15.0, crate::tr!("ui-repeat"), rep_on).clicked() {
+                    app.queue.repeat = app.queue.repeat.next();
+                }
+                if icon_button(ui, icon::SHUFFLE, 15.0, crate::tr!("ui-shuffle"), app.queue.shuffled()).clicked() {
+                    app.toggle_shuffle();
                 }
             }
             // The heading last, in what's left: a long translation is cut short, not drawn under the buttons.

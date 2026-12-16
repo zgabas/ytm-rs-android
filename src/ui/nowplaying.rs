@@ -2692,6 +2692,8 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
             quality_rows(app, ui);
             menu_divider(ui);
         }
+        repeat_and_shuffle_rows(app, ui);
+        menu_divider(ui);
         // Not in a jam: pausing would pause everyone in it.
         if !app.jam.active() {
             sleep_row(app, ui);
@@ -2712,6 +2714,39 @@ pub(super) fn heard_action_icons(app: &mut App, ui: &mut Ui, track: &crate::mode
         && let Some(rating) = app.heard_like_action(!liked)
     {
         app.actions[asked + index] = rating;
+    }
+}
+
+/// Repeat mode (`Off` / `All` / `One`) and Shuffle rows inside the Now Playing `⋯` menu.
+fn repeat_and_shuffle_rows(app: &mut App, ui: &mut Ui) {
+    use super::Repeat;
+    let value = match app.queue.repeat {
+        Repeat::Off => crate::tr!("player-sleep-off"),
+        Repeat::All => crate::tr!("player-repeat-all"),
+        Repeat::One => crate::tr!("player-repeat-one"),
+    };
+    let dot = (app.queue.repeat != Repeat::Off).then(|| app.accent_color());
+    let mut pick = None;
+    submenu_row(ui, crate::tr!("ui-repeat"), value, dot, None, true, |ui| {
+        widgets::menu_body(ui, 210.0);
+        for (mode, label) in [
+            (Repeat::Off, crate::tr!("player-repeat-off")),
+            (Repeat::All, crate::tr!("player-repeat-all")),
+            (Repeat::One, crate::tr!("player-repeat-one")),
+        ] {
+            if widgets::menu_choice(ui, label, app.queue.repeat == mode) {
+                pick = Some(mode);
+            }
+        }
+    });
+    if let Some(mode) = pick {
+        app.queue.repeat = mode;
+    }
+    let mut shuffled = app.queue.shuffled();
+    let before = shuffled;
+    switch_row(ui, crate::tr!("ui-shuffle"), &mut shuffled);
+    if shuffled != before {
+        app.toggle_shuffle();
     }
 }
 
