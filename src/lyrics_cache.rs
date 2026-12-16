@@ -160,6 +160,41 @@ impl DiskCache {
         }
     }
 
+    /// Delete any cached entries (normal and NetEase-enabled) for `video_id`, leaving
+    /// custom lyrics untouched. Blocking IO: call from `spawn_blocking`.
+    pub fn clear_entry(&self, video_id: &str) {
+        for netease in [false, true] {
+            if let Some(path) = self.file(video_id, netease) {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => log::info!("lyrics cache: cleared {video_id} (netease={netease})"),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => log::warn!("lyrics cache: couldn't clear {video_id}: {e}"),
+                }
+            }
+        }
+    }
+
+    /// Delete every entry in `lyrics_cache/`, leaving custom lyrics untouched. Returns bytes freed.
+    pub fn clear_all(&self) -> u64 {
+        crate::cache::clear_dir(&self.dir)
+    }
+
+    /// Number of cached `.json.gz` files and their total bytes in `lyrics_cache/`.
+    pub fn stats(&self) -> (usize, u64) {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return (0, 0) };
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for entry in rd.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_file())
+                && entry.file_name().to_string_lossy().ends_with(".json.gz")
+            {
+                count += 1;
+                bytes += entry.metadata().map_or(0, |m| m.len());
+            }
+        }
+        (count, bytes)
+    }
+
     /// Delete expired and unreadable entries, then the least recently used until the folder
     /// is within `CAP`.
     pub fn sweep(&self, now: u64) {
@@ -377,6 +412,31 @@ mod tests {
         assert!(c.load_custom("song1").is_none());
         // ...but still the user's, so it stays on disk.
         assert!(path.is_file());
+        let _ = std::fs::remove_dir_all(c.dir.parent().unwrap());
+    }
+
+    #[test]
+    fn clear_entry_and_clear_all_leave_custom_lyrics_alone() {
+        let c = cache("clear-entry-and-all");
+        c.store("song_a", false, &set("a"), 0);
+        c.store("song_a", true, &set("a-ne"), 0);
+        c.store("song_b", false, &set("b"), 0);
+        c.save_custom("song_a", &set("user custom")).unwrap();
+
+        assert_eq!(c.stats().0, 3);
+        assert!(c.stats().1 > 0);
+
+        c.clear_entry("song_a");
+        assert!(c.load("song_a", false, 1).is_none());
+        assert!(c.load("song_a", true, 1).is_none());
+        assert_eq!(text(&c.load("song_b", false, 1).unwrap()), "b");
+        assert_eq!(text(&c.load_custom("song_a").unwrap()), "user custom");
+
+        let freed = c.clear_all();
+        assert!(freed > 0);
+        assert_eq!(c.stats(), (0, 0));
+        assert!(c.load("song_b", false, 1).is_none());
+        assert_eq!(text(&c.load_custom("song_a").unwrap()), "user custom");
         let _ = std::fs::remove_dir_all(c.dir.parent().unwrap());
     }
 }

@@ -96,6 +96,10 @@ pub enum Req {
     /// A song's lyrics. `edit`: the newest custom-lyrics edit the song had when asked
     /// (see `lyrics_edit`), given back so a late answer doesn't undo a newer one.
     Lyrics { track: Track, edit: u64 },
+    /// Clear `track`'s cached lyrics (memory + disk) and re-fetch fresh results from all providers.
+    ReloadLyrics { track: Track, edit: u64 },
+    /// Clear the lyrics & translations caches (`disk`: also wipe files on disk, not just memory).
+    ClearLyricsCache { disk: bool },
     /// Manual lyrics search with user-supplied metadata (`generation` matches the response).
     ManualLyricsSearch { video_id: String, title: String, artist: String, album: Option<String>, duration: Option<u32>, generation: u64 },
     /// Save user-chosen or imported lyrics for a track. `edit` orders it among the song's
@@ -216,7 +220,7 @@ impl Req {
             Req::Download { .. } | Req::DownloadMany { .. } => crate::tr!("settings-download"),
             Req::ExportPlaylist { .. } => crate::tr!("dialog-export-playlist"),
             Req::Delete { .. } | Req::KeptListed { .. } => crate::tr!("widget-delete-download"),
-            Req::Lyrics { .. } | Req::ManualLyricsSearch { .. } | Req::SaveCustomLyrics { .. } | Req::ClearCustomLyrics { .. } => crate::tr!("settings-lyrics"),
+            Req::Lyrics { .. } | Req::ReloadLyrics { .. } | Req::ClearLyricsCache { .. } | Req::ManualLyricsSearch { .. } | Req::SaveCustomLyrics { .. } | Req::ClearCustomLyrics { .. } => crate::tr!("settings-lyrics"),
             Req::Segments { .. } => "SponsorBlock",
             Req::ArtistPicture { .. } => crate::tr!("discord-artist-photo"),
             Req::LyricsExtras { .. } => crate::tr!("settings-translation"),
@@ -258,7 +262,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Suggestions { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(..) | Req::Lyrics { .. } | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. } | Req::SongAlbum(_))
+        matches!(self, Req::Suggest { .. } | Req::Suggestions { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(..) | Req::Lyrics { .. } | Req::ClearLyricsCache { disk: false } | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. } | Req::SongAlbum(_))
     }
 }
 
@@ -653,6 +657,8 @@ pub enum Resp {
     /// Who submitted a song's saved Unison lyrics, found after they were shown crediting
     /// Unison alone: each source's credit.
     UnisonCredit { video_id: String, credits: Vec<(lyrics::Provider, lyrics::UnisonCredit)> },
+    /// Lyrics + translations disk cache cleared via Settings › Lyrics (`freed` bytes).
+    LyricsCacheCleared { freed: u64 },
     Segments { video_id: String, segments: Vec<crate::sponsorblock::Segment> },
     /// `None`: none was found.
     ArtistPicture { id: String, pic: Option<crate::discord::Badge> },
@@ -1805,6 +1811,34 @@ impl Backend {
                     let (lyrics, custom) = self.lyrics_for(&track).await;
                     Resp::Lyrics { lyrics, video_id, custom, edit }
                 }
+                Req::ReloadLyrics { track, edit } => {
+                    let video_id = track.id.clone();
+                    let lyrics = self.reload_lyrics(&track).await;
+                    if !lyrics.sources.is_empty() && crate::downloads::path(&video_id).is_some() {
+                        let (store, id, keep) = (self.lyrics.clone(), video_id.clone(), lyrics.clone());
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if lyrics_edit_now(&lyrics_edits(), &id) == Some(edit) {
+                                crate::downloads::save_lyrics_if(&id, &keep, || !store.has_custom(&id));
+                            }
+                        })
+                        .await;
+                    }
+                    Resp::Lyrics { lyrics, video_id, custom: false, edit }
+                }
+                Req::ClearLyricsCache { disk } => {
+                    self.lyrics.invalidate_recent_all();
+                    if !disk {
+                        return Ok(None);
+                    }
+                    let store = self.lyrics.clone();
+                    let translations_dir = self.data_dir.join("translations");
+                    let freed = tokio::task::spawn_blocking(move || {
+                        store.clear_disk_cache() + crate::cache::clear_dir(&translations_dir)
+                    })
+                    .await
+                    .unwrap_or(0);
+                    Resp::LyricsCacheCleared { freed }
+                }
                 Req::ManualLyricsSearch { video_id, title, artist, album, duration, generation } => {
                     let results = self.lyrics.search_manual(&video_id, &title, &artist, album.as_deref(), duration).await.map_err(|e| {
                         log::warn!("manual lyrics search for {video_id}: {e:#}");
@@ -1852,7 +1886,7 @@ impl Backend {
                             Resp::Lyrics { video_id: track.id, lyrics, custom, edit }
                         }
                         Ok(true) => {
-                            let set = self.fetch_lyrics(&track).await;
+                            let set = self.reload_lyrics(&track).await;
                             let (store, id, keep) = (self.lyrics.clone(), track.id.clone(), set.clone());
                             let reset = tokio::task::spawn_blocking(move || {
                                 let edits = lyrics_edits();
@@ -2650,6 +2684,14 @@ impl Backend {
     }
 
     async fn fetch_lyrics(&self, t: &Track) -> LyricsSet {
+        self.fetch_lyrics_with(t, false).await
+    }
+
+    async fn reload_lyrics(&self, t: &Track) -> LyricsSet {
+        self.fetch_lyrics_with(t, true).await
+    }
+
+    async fn fetch_lyrics_with(&self, t: &Track, reload: bool) -> LyricsSet {
         let artist = t.artist_line();
         let (bare_song, main_artist) = ytm::lyrics_names(t);
         let query = lyrics::Query {
@@ -2664,7 +2706,13 @@ impl Backend {
             bare_song: &bare_song,
             main_artist: &main_artist,
         };
-        let mut set = self.lyrics.fetch(&query, ytm::lyrics(&self.api, &t.id)).await.unwrap_or_else(|e| {
+        let yt = ytm::lyrics(&self.api, &t.id);
+        let res = if reload {
+            self.lyrics.reload(&query, yt).await
+        } else {
+            self.lyrics.fetch(&query, yt).await
+        };
+        let mut set = res.unwrap_or_else(|e| {
             log::warn!("lyrics failed: {e:#}");
             LyricsSet { incomplete: true, ..Default::default() }
         });
@@ -3888,6 +3936,10 @@ impl Backend {
 
     pub fn data_dir(&self) -> &std::path::Path {
         &self.data_dir
+    }
+
+    pub fn lyrics_cache_stats(&self) -> (usize, u64) {
+        self.lyrics.disk_cache_stats()
     }
 
     /// What a prefetch is opened for: High quality, then the backup stream. Changed while

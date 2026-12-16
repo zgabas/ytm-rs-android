@@ -3820,6 +3820,54 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(6.0);
     });
+    settings_lyrics_cache(app, ui);
+}
+
+/// Settings › Lyrics › Lyrics cache: quick per-track reload + full lyrics cache clear.
+fn settings_lyrics_cache(app: &mut App, ui: &mut Ui) {
+    let now = ui.input(|i| i.time);
+    if !app.lyrics_cache_clearing && (app.lyrics_cache_checked < 0.0 || now - app.lyrics_cache_checked > 10.0) {
+        app.lyrics_cache_checked = now;
+        let backend = app.backend.clone();
+        let slot = app.lyrics_cache_stats.clone();
+        let ctx = ui.ctx().clone();
+        std::thread::spawn(move || {
+            let stats = backend.lyrics_cache_stats();
+            *slot.lock().unwrap() = Some(stats);
+            ctx.request_repaint();
+        });
+    }
+    let stats = *app.lyrics_cache_stats.lock().unwrap();
+    let clearing = app.lyrics_cache_clearing;
+    let desc = match stats {
+        _ if clearing => tr!("settings-clearing").to_owned(),
+        Some((0, _)) => tr!("settings-lyrics-cache-empty").to_owned(),
+        Some((count, bytes)) => tr!("settings-lyrics-cache-desc", count = count, size = crate::cache::size_text(bytes)),
+        None => tr!("settings-measuring").to_owned(),
+    };
+    let playing = app.playing_track().cloned();
+    settings_section(ui, tr!("settings-lyrics-cache"), None, None, |ui| {
+        if let Some(track) = playing {
+            setting_row(ui, tr!("settings-reload-current-lyrics"), Some(&track.title), |ui| {
+                let reloading = app.lyrics_reloading.as_deref() == Some(track.id.as_str());
+                let clicked = ui
+                    .add_enabled_ui(!reloading && !clearing, |ui| {
+                        widgets::pill_lucide(ui, tr!("player-reload-lyrics-short"), super::vector::ROTATE_CW, false)
+                    })
+                    .inner
+                    .clicked();
+                if clicked {
+                    app.reload_lyrics();
+                }
+            });
+            divider(ui);
+        }
+        setting_row(ui, tr!("settings-clear-lyrics-cache"), Some(&desc), |ui| {
+            if widgets::pill_lucide(ui, tr!("settings-clear-cache"), super::vector::ROTATE_CW, false).clicked() && !clearing {
+                app.clear_lyrics_cache();
+            }
+        });
+    });
 }
 
 /// A setting that's a multiple of the theme's own value: + and − by `step` within

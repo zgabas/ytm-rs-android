@@ -63,3 +63,10 @@ recognize-cancel = Cancel
 recognize-dismiss = Dismiss
 toast-lyrics-saved = Lyrics saved
 toast-lyrics-reset-failed = Couldn't reset the lyrics
+toast-lyrics-reloaded =
+    { $count ->
+        [one] Reloaded lyrics ({ $count } source)
+       *[other] Reloaded lyrics ({ $count } sources)
+    }
+toast-lyrics-reload-empty = No lyrics found after clearing cache
+toast-lyrics-cache-cleared = Lyrics cache cleared ({ $size } freed)

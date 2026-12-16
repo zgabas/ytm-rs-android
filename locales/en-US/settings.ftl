@@ -282,6 +282,18 @@ settings-lyrics-sources-note = Tried in this order. Switch one off to skip it; t
 settings-lower = Lower
 settings-higher = Higher
 
+## Lyrics cache
+
+settings-lyrics-cache = Lyrics cache
+settings-clear-lyrics-cache = Clear lyrics cache
+settings-reload-current-lyrics = Reload current song lyrics
+settings-lyrics-cache-empty = No cached lyrics on disk
+settings-lyrics-cache-desc =
+    { $count ->
+        [one] { $count } cached track · { $size }
+       *[other] { $count } cached tracks · { $size }
+    }
+
 ## Appearance
 
 settings-mode-desc-windows = Light or dark pages, in any theme. System follows Windows' app mode. Now playing stays dark, over the album art.

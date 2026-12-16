@@ -53,7 +53,7 @@ pub fn dir_size(dir: &Path) -> u64 {
 }
 
 /// Everything in `dir`, but `dir` itself stays: what's running writes into it.
-fn clear_dir(dir: &Path) -> u64 {
+pub(crate) fn clear_dir(dir: &Path) -> u64 {
     let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
     let mut freed = 0;
     for e in rd.flatten() {

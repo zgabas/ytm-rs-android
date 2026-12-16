@@ -852,6 +852,7 @@ impl App {
         if self.lyrics_ask.want(playing, held, std::time::Instant::now()) {
             self.lyrics = None;
             self.lyrics_custom = false;
+            self.lyrics_reloading = None;
             self.lyrics_extras = None;
             self.extras_asked = None;
         }
@@ -898,6 +899,38 @@ impl App {
         self.lyrics_ask.asked_elsewhere(&track.id, std::time::Instant::now());
         let edit = self.lyric_edits.of(&track.id);
         self.backend.request(Req::Lyrics { track, edit });
+    }
+
+    /// Clear `self.playing_track()`'s cached lyrics (memory + disk) and re-fetch fresh
+    /// results from all providers (or clear custom lyrics first when `reset_custom`).
+    pub(super) fn reload_lyrics(&mut self) {
+        let Some(track) = self.playing_track().cloned() else { return };
+        let was_custom = self.lyrics_custom;
+        self.lyrics = None;
+        self.lyrics_custom = false;
+        self.lyrics_extras = None;
+        self.extras_asked = None;
+        self.lyrics_extras_gen += 1;
+        self.lyric_view.reset();
+        self.lyrics_reloading = Some(track.id.clone());
+        // Its answer replaces what's held: don't ask for it again meanwhile.
+        self.lyrics_ask.asked_elsewhere(&track.id, std::time::Instant::now());
+        if was_custom {
+            let edit = self.lyric_edits.begin(&track.id);
+            self.backend.request(Req::ClearCustomLyrics { track, edit });
+        } else {
+            let edit = self.lyric_edits.of(&track.id);
+            self.backend.request(Req::ReloadLyrics { track, edit });
+        }
+    }
+
+    /// Clear the whole lyrics + translations disk cache and reload the active track's lyrics.
+    pub(super) fn clear_lyrics_cache(&mut self) {
+        if self.lyrics_cache_clearing {
+            return;
+        }
+        self.lyrics_cache_clearing = true;
+        self.backend.request(Req::ClearLyricsCache { disk: true });
     }
 
     /// Keep the queue topped up so autoplay never stalls at the end; a playlist still

@@ -564,6 +564,29 @@ impl Client {
             return Ok(set);
         }
         log::info!("lyrics cache: miss for {}", q.video_id);
+        Ok(self.fetch_network(q, netease_on, youtube).await)
+    }
+
+    /// Clear `q.video_id`'s cached lyrics in memory and on disk, then fetch fresh results from
+    /// every provider (useful right after submitting new lyrics to Unison or LRCLIB).
+    pub async fn reload(&self, q: &Query<'_>, youtube: impl Future<Output = anyhow::Result<Option<String>>>) -> anyhow::Result<LyricsSet> {
+        let netease_on = NETEASE_ENABLED.load(Ordering::Relaxed);
+        self.invalidate_recent(q.video_id);
+        let _ = tokio::task::spawn_blocking({
+            let (disk, id) = (self.disk.clone(), q.video_id.to_owned());
+            move || disk.clear_entry(&id)
+        })
+        .await;
+        log::info!("lyrics cache: forced reload for {}", q.video_id);
+        Ok(self.fetch_network(q, netease_on, youtube).await)
+    }
+
+    async fn fetch_network(
+        &self,
+        q: &Query<'_>,
+        netease_on: bool,
+        youtube: impl Future<Output = anyhow::Result<Option<String>>>,
+    ) -> LyricsSet {
         let netease = async {
             if netease_on { self.fetch_netease(q).await } else { Ok(vec![]) }
         };
@@ -632,7 +655,7 @@ impl Client {
             log::info!("lyrics cache: not kept for {}, a lyrics source failed or the song's length is unknown", q.video_id);
         }
         self.remember(q.video_id, netease_on, &set);
-        Ok(set)
+        set
     }
 
     /// Keeps a song's lyrics for replays, unless there are none or a source failed: like
@@ -650,6 +673,18 @@ impl Client {
 
     pub fn invalidate_recent(&self, video_id: &str) {
         self.recent.lock().unwrap().retain(|(id, _, _)| id != video_id);
+    }
+
+    pub fn invalidate_recent_all(&self) {
+        self.recent.lock().unwrap().clear();
+    }
+
+    pub fn clear_disk_cache(&self) -> u64 {
+        self.disk.clear_all()
+    }
+
+    pub fn disk_cache_stats(&self) -> (usize, u64) {
+        self.disk.stats()
     }
 
     pub fn load_custom(&self, video_id: &str) -> Option<LyricsSet> {

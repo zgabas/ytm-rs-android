@@ -86,3 +86,7 @@ player-sleep-minutes = { $minutes } min
 player-sleep-song-end = End of song
 player-search-lyrics = Search lyrics…
 player-reset-lyrics = Reset to automatic lyrics
+player-reload-lyrics = Clear cache & reload lyrics
+player-reload-lyrics-short = Reload
+player-reload-lyrics-hint = Just uploaded on Unison or LRCLIB? Clear cache and try again.
+player-lyrics-custom = Custom

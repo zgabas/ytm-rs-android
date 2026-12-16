@@ -61,3 +61,11 @@ recognize-play = Tocar
 recognize-playlist = Adicionar à playlist
 recognize-cancel = Cancelar
 recognize-dismiss = Fechar
+toast-lyrics-saved = Letra salva
+toast-lyrics-reset-failed = Não foi possível redefinir a letra
+toast-lyrics-reloaded = { $count ->
+    [one] Letra recarregada ({ $count } fonte)
+   *[other] Letra recarregada ({ $count } fontes)
+}
+toast-lyrics-reload-empty = Nenhuma letra encontrada após limpar o cache
+toast-lyrics-cache-cleared = Cache de letras limpo ({ $size } liberados)

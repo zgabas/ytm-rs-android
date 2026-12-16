@@ -246,6 +246,17 @@ settings-lyrics-sources-note = Tentadas nesta ordem. Desligue uma para pulá-la;
 settings-lower = Mais baixo
 settings-higher = Mais alto
 
+## Lyrics cache
+
+settings-lyrics-cache = Cache de letras
+settings-clear-lyrics-cache = Limpar cache de letras
+settings-reload-current-lyrics = Recarregar letra da faixa atual
+settings-lyrics-cache-empty = Nenhuma letra em cache no disco
+settings-lyrics-cache-desc = { $count ->
+    [one] { $count } faixa em cache · { $size }
+   *[other] { $count } faixas em cache · { $size }
+}
+
 ## Appearance
 
 settings-mode-desc-windows = Páginas claras ou escuras, em qualquer tema. Sistema segue o modo de apps do Windows. Tocando agora fica escuro, sobre a capa do álbum.

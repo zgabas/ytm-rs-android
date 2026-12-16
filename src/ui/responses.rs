@@ -498,6 +498,10 @@ impl App {
             }
             Resp::Lyrics { video_id, lyrics, custom, edit } => {
                 self.lyrics_ask.got(&video_id);
+                let reloaded = self.lyrics_reloading.as_deref() == Some(video_id.as_str());
+                if reloaded {
+                    self.lyrics_reloading = None;
+                }
                 // A look already on its way when custom lyrics were saved or reset comes
                 // back from before: it must not replace what the user picked or reset.
                 if self.playing_id() == Some(video_id.as_str()) && self.lyric_edits.current(&video_id, edit) {
@@ -514,6 +518,14 @@ impl App {
                     );
                     self.lyrics = Some((video_id, lyrics));
                     self.lyrics_custom = custom;
+                    self.lyrics_cache_checked = -1.0;
+                    if reloaded {
+                        if !available.is_empty() {
+                            self.toast(crate::tr!("toast-lyrics-reloaded", count = available.len()));
+                        } else {
+                            self.toast(crate::tr!("toast-lyrics-reload-empty"));
+                        }
+                    }
                 }
             }
             Resp::ManualLyricsSearch { video_id, generation, results } => {
@@ -552,6 +564,15 @@ impl App {
                             l.unison = Some(credit);
                         }
                     }
+                }
+            }
+            Resp::LyricsCacheCleared { freed } => {
+                self.lyrics_cache_clearing = false;
+                self.lyrics_cache_checked = -1.0;
+                *self.lyrics_cache_stats.lock().unwrap() = Some((0, 0));
+                self.toast(crate::tr!("toast-lyrics-cache-cleared", size = crate::cache::size_text(freed)));
+                if !self.lyrics_custom && self.playing_track().is_some() {
+                    self.reload_lyrics();
                 }
             }
             Resp::CommentsPage { token, page } => super::comments::on_page(&token, page),

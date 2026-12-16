@@ -677,26 +677,50 @@ pub fn contrast(bg: Color32) -> Color32 {
     if l > 150.0 { Color32::from_gray(20) } else { Color32::WHITE }
 }
 
+#[derive(Clone, Copy)]
+enum WidgetIcon {
+    Glyph(char),
+    Lucide(&'static str),
+}
+
+impl WidgetIcon {
+    fn paint(self, ui: &Ui, center: Pos2, size: f32, color: Color32) {
+        match self {
+            Self::Glyph(g) => icon_at(ui, center, g, size, color),
+            Self::Lucide(d) => super::vector::lucide(ui, d, center, size, color),
+        }
+    }
+}
+
 /// Rounded pill button. `primary` = white with dark text (YouTube Music's Play button).
 pub fn pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Response {
-    pill_button(ui, label, glyph, primary, true, None).0
+    pill_button(ui, label, glyph.map(WidgetIcon::Glyph), primary, true, None).0
+}
+
+/// Rounded pill button with a Lucide vector path icon (for icons outside the icon font subset).
+pub fn pill_lucide(ui: &mut Ui, label: &str, d: &'static str, primary: bool) -> Response {
+    pill_button(ui, label, Some(WidgetIcon::Lucide(d)), primary, true, None).0
 }
 
 /// How wide `pill` draws this label, for centering a row of them.
 pub fn pill_width(ui: &Ui, label: &str, glyph: Option<char>) -> f32 {
+    pill_label_width(ui, label, glyph.is_some())
+}
+
+fn pill_label_width(ui: &Ui, label: &str, has_icon: bool) -> f32 {
     let text = galley(ui, label, theme::semibold(14.0), Color32::PLACEHOLDER, f32::INFINITY);
-    text.size().x + if glyph.is_some() { 24.0 } else { 0.0 } + 36.0
+    text.size().x + if has_icon { 24.0 } else { 0.0 } + 36.0
 }
 
 pub(super) fn unlike_pill(ui: &mut Ui, label: &str, wide: bool, target: egui::Id) -> bool {
-    pill_button(ui, label, Some(icon::HEART), false, wide, Some(target)).1
+    pill_button(ui, label, Some(WidgetIcon::Glyph(icon::HEART)), false, wide, Some(target)).1
 }
 
-fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, labelled: bool, unlike: Option<egui::Id>) -> (Response, bool) {
+fn pill_button(ui: &mut Ui, label: &str, glyph: Option<WidgetIcon>, primary: bool, labelled: bool, unlike: Option<egui::Id>) -> (Response, bool) {
     // Laid out once; the colour is given when it's painted.
     let text = galley(ui, label, theme::semibold(14.0), Color32::PLACEHOLDER, f32::INFINITY);
     let icon_w = if glyph.is_some() { 24.0 } else { 0.0 };
-    let width = if labelled { pill_width(ui, label, glyph) } else { 38.0 };
+    let width = if labelled { pill_label_width(ui, label, glyph.is_some()) } else { 38.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let gesture = unlike.map(|target| super::ratings::like_gesture(ui, &resp, target, true, None));
@@ -732,7 +756,7 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
         }
         x += icon_w;
     } else if let Some(g) = glyph {
-        icon_at(ui, pos2(x + 8.0, r.center().y), g, 17.0, fg);
+        g.paint(ui, pos2(x + 8.0, r.center().y), 17.0, fg);
         x += icon_w;
     }
     if labelled {
@@ -1457,6 +1481,10 @@ pub fn menu_action(ui: &mut Ui, glyph: Option<char>, label: &str) -> bool {
     menu_row(ui, glyph, label, true, None)
 }
 
+pub fn menu_action_lucide(ui: &mut Ui, d: &'static str, label: &str) -> bool {
+    menu_row_icon(ui, Some(WidgetIcon::Lucide(d)), label, true, None, false).1
+}
+
 /// A menu row for one of several choices (a Sort menu's orders), ticked when it's the one
 /// on. Looks like [`menu_action`]'s rows, the tick where their icons go.
 pub fn menu_choice(ui: &mut Ui, label: &str, on: bool) -> bool {
@@ -1502,6 +1530,10 @@ fn menu_row(ui: &mut Ui, glyph: Option<char>, label: &str, arrow: bool, unlike: 
 /// [`menu_row`], with whether it was picked; one that `opens` a submenu stays lit while
 /// that's open, has a chevron at its end, and isn't picked itself.
 fn menu_row_at(ui: &mut Ui, glyph: Option<char>, label: &str, arrow: bool, unlike: Option<&Track>, opens: bool) -> (Response, bool) {
+    menu_row_icon(ui, glyph.map(WidgetIcon::Glyph), label, arrow, unlike, opens)
+}
+
+fn menu_row_icon(ui: &mut Ui, glyph: Option<WidgetIcon>, label: &str, arrow: bool, unlike: Option<&Track>, opens: bool) -> (Response, bool) {
     let m = crate::preset::active().app.menu_look;
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::regular(14.0), theme::text());
     // The label after its icon (or before it, on the right), with room at the end, and as
@@ -1538,7 +1570,7 @@ fn menu_row_at(ui: &mut Ui, glyph: Option<char>, label: &str, arrow: bool, unlik
             super::ratings::unlike_hint(ui, &response);
         }
     } else if let Some(glyph) = glyph {
-        icon_at(ui, pos2(icon_x, rect.center().y), glyph, 16.0, color);
+        glyph.paint(ui, pos2(icon_x, rect.center().y), 16.0, color);
     } else if arrow && !(opens && m.icon_right) {
         ui.painter().text(pos2(icon_x, rect.center().y), Align2::CENTER_CENTER, "↗", theme::semibold(17.0), color);
     }

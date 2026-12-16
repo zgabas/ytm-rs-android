@@ -1023,6 +1023,14 @@ pub struct App {
     lyrics: Option<(String, LyricsSet)>,
     /// Whether the current song's lyrics were manually chosen or imported by the user.
     lyrics_custom: bool,
+    /// Track ID of an explicit user-triggered lyrics reload currently in flight (shows toast).
+    lyrics_reloading: Option<String>,
+    /// Cached count and bytes of `lyrics_cache/`, measured off-thread for Settings › Lyrics.
+    lyrics_cache_stats: Arc<std::sync::Mutex<Option<(usize, u64)>>>,
+    /// Last app time (seconds) when `lyrics_cache_stats` was measured (-1.0 when stale).
+    lyrics_cache_checked: f64,
+    /// True while `ClearLyricsCache` is in flight on the backend.
+    lyrics_cache_clearing: bool,
     /// Monotonic counter for matching manual lyrics search responses.
     manual_lyrics_gen: u64,
     /// Custom-lyrics saves and resets per song, so a late answer doesn't undo a newer one.
@@ -1676,6 +1684,10 @@ impl App {
             mini: mini::Mini::load(get),
             lyrics: None,
             lyrics_custom: false,
+            lyrics_reloading: None,
+            lyrics_cache_stats: Arc::new(std::sync::Mutex::new(None)),
+            lyrics_cache_checked: -1.0,
+            lyrics_cache_clearing: false,
             manual_lyrics_gen: 0,
             lyric_edits: lyrics_ask::LyricEdits::default(),
             lyrics_extras: None,
@@ -2295,6 +2307,9 @@ impl App {
         use crate::update::State;
         let keep_updates = self.updater.as_ref().is_some_and(|u| matches!(u.state(), State::Downloading { .. } | State::Ready { .. }));
         self.storage.clear(ctx, self.backend.data_dir(), keep_updates);
+        self.backend.request(Req::ClearLyricsCache { disk: false });
+        *self.lyrics_cache_stats.lock().unwrap() = None;
+        self.lyrics_cache_checked = -1.0;
     }
 
 

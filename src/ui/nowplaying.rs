@@ -392,7 +392,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     hui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_space(super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0));
         let menu_right = ui.cursor().right();
-        options_menu(app, ui, &heard, lyrics_menu, false);
+        options_menu(app, ui, &heard, lyrics_menu, video_mode, false);
         // Just the ⋯ menu until the pointer comes near it; then Lyrics, Up next and full
         // screen slide out to its left, and stay while one of them has keyboard focus.
         // Their full width and whether one has focus, from the last frame they showed.
@@ -445,7 +445,7 @@ fn notch_header(app: &mut App, ui: &mut Ui, heard: &crate::model::Track, lyrics_
     let slot = n.max_rect();
     // Its actions (like, download, share…) are for what's heard: a song version standing
     // in for the music video.
-    let open = options_menu(app, &mut n, heard, lyrics_menu, true);
+    let open = options_menu(app, &mut n, heard, lyrics_menu, video_mode, true);
     // Around the ⋯ button and all of them, out or not, and a little below the notch.
     let near = Rect::from_min_max(pos2(slot.right() - NOTCH_BUTTON.x - GAP - full_w - 16.0, slot.top() - 3.0), pos2(slot.right() + 4.0, slot.bottom() + 24.0));
     let (full_w, focused) = if t > 0.0 {
@@ -2242,6 +2242,8 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
     };
     let hide_break_only = app.lyric_prefs.style(app.look()).hide_instrumental_only;
     let mut open_search = false;
+    let mut do_reload = false;
+    let mut copied_all = false;
     let chosen = app
         .lyric_prefs
         .choose(&id, &set)
@@ -2249,26 +2251,153 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
         .or_else(|| app.lyrics_custom.then(|| set.sources.first()).flatten())
         .filter(|l| !hide_break_only || !l.lines.iter().all(|x| x.instrumental));
     if let Some(lyrics) = chosen {
-        let panel = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 4.0));
+        let bar_h = 34.0;
+        let bar_rect = Rect::from_min_size(rect.min, vec2(rect.width(), bar_h));
+        let (reload, copy, search) = lyrics_toolbar(app, ui, rect, bar_rect, &id, &set, lyrics);
+        do_reload |= reload;
+        copied_all |= copy;
+        open_search |= search;
+        let top = (rect.top() + bar_h + 6.0).min(rect.bottom() - 4.0);
+        let panel = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), rect.bottom() - 4.0));
         if lyrics.sync == Sync::None {
             plain_lyrics(app, ui, panel, &id, lyrics);
         } else {
             synced(app, ui, panel, &id, lyrics, now, centered);
         }
     } else {
-        ui.add_space(rect.height() * 0.4);
+        ui.add_space(rect.height() * 0.32);
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new(crate::tr!("player-no-lyrics")).font(theme::semibold(20.0)).color(theme::text_dim()));
-            ui.add_space(14.0);
-            if widgets::pill(ui, crate::tr!("player-search-lyrics"), Some(icon::SEARCH), false).clicked() {
-                open_search = true;
-            }
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(crate::tr!("player-reload-lyrics-hint")).font(theme::regular(13.0)).color(theme::text_faint()));
+            ui.add_space(16.0);
+            let reload_label = crate::tr!("player-reload-lyrics");
+            let search_label = crate::tr!("player-search-lyrics");
+            let w_reload = widgets::pill_width(ui, reload_label, Some(' '));
+            let w_search = widgets::pill_width(ui, search_label, Some(icon::SEARCH));
+            let gap = 10.0;
+            let row_w = (w_reload + gap + w_search).min(ui.available_width());
+            ui.allocate_ui_with_layout(vec2(row_w, 40.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true).with_main_align(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing = vec2(gap, 8.0);
+                if widgets::pill_lucide(ui, reload_label, super::vector::ROTATE_CW, true).clicked() {
+                    do_reload = true;
+                }
+                if widgets::pill(ui, search_label, Some(icon::SEARCH), false).clicked() {
+                    open_search = true;
+                }
+            });
         });
     }
+    if copied_all && let Some(lyrics) = chosen {
+        ui.ctx().copy_text(crate::lyrics::copy_text(lyrics));
+        copied_toast(app, Some(karaoke::Copied::Lyrics));
+    }
     app.lyrics = Some((id, set));
-    if open_search {
+    if do_reload {
+        app.reload_lyrics();
+        app.np_tab = NpTab::Lyrics;
+    } else if open_search {
         app.open_manual_lyrics_dialog();
     }
+}
+
+/// Compact pill bar above the lyrics panel: active source switcher on the left, plus
+/// one-tap Reload (clear cache), Copy all, and Manual search buttons on the right.
+fn lyrics_toolbar(
+    app: &mut App,
+    ui: &mut Ui,
+    panel_rect: Rect,
+    bar_rect: Rect,
+    id: &str,
+    set: &crate::lyrics::LyricsSet,
+    lyrics: &Lyrics,
+) -> (bool, bool, bool) {
+    let pointer_near = !app.fullscreen || ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| panel_rect.expand(12.0).contains(p));
+    let alpha = theme::anim_bool(ui.ctx(), "lyrics-toolbar-vis", pointer_near, 0.22);
+    let op = if app.fullscreen { 0.28 + 0.72 * alpha } else { 1.0 };
+    let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    bui.multiply_opacity(op);
+
+    let available = app.lyric_prefs.available(set);
+    let shown = app
+        .lyric_prefs
+        .choose(id, set)
+        .or_else(|| app.lyrics_custom.then(|| set.sources.first().map(|l| l.provider)).flatten())
+        .unwrap_or(lyrics.provider);
+    let n = available.len();
+    let idx = available.iter().position(|p| *p == shown).map_or(1, |i| i + 1);
+    let badge_text = if app.lyrics_custom {
+        format!("{} · {}", shown.name(), crate::tr!("player-lyrics-custom"))
+    } else if n > 1 {
+        format!("{} · {idx}/{n}", shown.name())
+    } else {
+        shown.name().to_owned()
+    };
+    let can_switch = n > 1;
+    let font = theme::semibold(12.0);
+    let max_label_w = (bar_rect.width() - 132.0).max(60.0);
+    let galley = widgets::galley(&bui, &badge_text, font, theme::text(), max_label_w);
+    let pill_w = (galley.size().x + 26.0 + if can_switch { 16.0 } else { 0.0 }).min((bar_rect.width() - 102.0).max(70.0));
+    let (pill_r, pill_resp) = bui.allocate_exact_size(vec2(pill_w, 28.0), if can_switch { Sense::click() } else { Sense::hover() });
+    let pill_resp = named(pill_resp, &crate::tr!("player-lyrics-source-name", name = shown.name()));
+    let pill_resp = if can_switch { pill_resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { pill_resp };
+    let popup_open = can_switch && egui::Popup::is_id_open(bui.ctx(), egui::Popup::default_response_id(&pill_resp));
+    let pill_h = theme::anim_bool(bui.ctx(), pill_resp.id.with("h"), can_switch && (pill_resp.hovered() || popup_open), 0.14);
+    bui.painter().rect_filled(pill_r, 14.0, theme::glass(0.08 + 0.08 * pill_h));
+    bui.painter().rect_stroke(pill_r, 14.0, egui::Stroke::new(1.0, theme::glass(0.10 + 0.08 * pill_h)), egui::StrokeKind::Inside);
+    bui.painter().circle_filled(pos2(pill_r.left() + 12.0, pill_r.center().y), 3.2, sync_color(shown.sync()));
+    widgets::galley_tipped(&bui, pos2(pill_r.left() + 20.0, pill_r.center().y - galley.size().y / 2.0), galley, theme::text(), &badge_text);
+    if can_switch {
+        widgets::icon_at(&bui, pos2(pill_r.right() - 12.0, pill_r.center().y), icon::CHEVRON_DOWN, 12.0, theme::text_dim());
+        let mut pick = None;
+        widgets::menu_popup(&pill_resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            widgets::menu_body(ui, 280.0);
+            for p in &available {
+                if source_row(ui, p.name(), p.sync(), *p == shown) {
+                    pick = Some(*p);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(p) = pick.filter(|p| *p != shown) {
+            app.lyric_prefs.pick(id, set, p);
+            crate::downloads::lyrics_picked(id);
+            log::info!("lyrics: showing {} by toolbar pick", p.key());
+            app.lyric_view.reset();
+        }
+    }
+
+    let mut reload = false;
+    let mut copy = false;
+    let mut search = false;
+    bui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if toolbar_icon_btn(ui, None, Some(icon::SEARCH), crate::tr!("player-search-lyrics")).clicked() {
+            search = true;
+        }
+        if toolbar_icon_btn(ui, None, Some(icon::COPY), crate::tr!("player-copy-lyrics")).clicked() {
+            copy = true;
+        }
+        if toolbar_icon_btn(ui, Some(super::vector::ROTATE_CW), None, crate::tr!("player-reload-lyrics")).clicked() {
+            reload = true;
+        }
+    });
+    (reload, copy, search)
+}
+
+fn toolbar_icon_btn(ui: &mut Ui, lucide: Option<&'static str>, glyph: Option<char>, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let resp = named(resp, tip).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+    ui.painter().circle_filled(rect.center(), 14.0, theme::glass(0.08 + 0.08 * h));
+    ui.painter().circle_stroke(rect.center(), 14.0, egui::Stroke::new(1.0, theme::glass(0.08 + 0.08 * h)));
+    let fg = theme::with_alpha(Color32::WHITE, 0.78 + 0.22 * h);
+    if let Some(d) = lucide {
+        super::vector::lucide(ui, d, rect.center(), 14.0, fg);
+    } else if let Some(g) = glyph {
+        widgets::icon_at(ui, rect.center(), g, 14.0, fg);
+    }
+    resp
 }
 
 fn matching_extras<'a>(
@@ -2525,7 +2654,7 @@ pub(super) fn sync_label(k: SyncKind) -> &'static str {
 /// lyrics showing, the source picker, translation and romanization toggles, and this
 /// song's timing offset among them, so the header stays clean until you want them. A
 /// round button, or one that fits the window buttons' notch (`compact`). Whether it's open.
-fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics: bool, compact: bool) -> bool {
+fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics: bool, video_mode: bool, compact: bool) -> bool {
     let size = if compact { super::titlebar::NOTCH_BUTTON } else { vec2(34.0, 34.0) };
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = named(resp, crate::tr!("ui-options")).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2548,6 +2677,15 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
         menu_divider(ui);
         if lyrics {
             lyric_options(app, ui);
+            menu_divider(ui);
+        } else if !video_mode {
+            if widgets::menu_action_lucide(ui, super::vector::ROTATE_CW, crate::tr!("player-reload-lyrics")) {
+                app.reload_lyrics();
+                app.np_tab = NpTab::Lyrics;
+            }
+            if widgets::menu_action(ui, Some(icon::SEARCH), crate::tr!("player-search-lyrics")) {
+                app.open_manual_lyrics_dialog();
+            }
             menu_divider(ui);
         }
         if app.shown_video().is_some() {
@@ -2656,22 +2794,17 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
             }
         }
     }
+    if widgets::menu_action_lucide(ui, super::vector::ROTATE_CW, crate::tr!("player-reload-lyrics")) {
+        app.reload_lyrics();
+        app.np_tab = NpTab::Lyrics;
+    }
     if widgets::menu_action(ui, Some(icon::SEARCH), crate::tr!("player-search-lyrics")) {
         app.open_manual_lyrics_dialog();
     }
     if app.lyrics_custom && widgets::menu_action(ui, None, crate::tr!("player-reset-lyrics"))
-        && let Some(track) = app.playing_track().cloned()
+        && app.playing_track().is_some()
     {
-        app.lyrics = None;
-        app.lyrics_custom = false;
-        app.lyrics_extras = None;
-        app.extras_asked = None;
-        app.lyrics_extras_gen += 1;
-        app.lyric_view.reset();
-        // Its answer is the song's lyrics: not asked for again meanwhile.
-        app.lyrics_ask.asked_elsewhere(&track.id, std::time::Instant::now());
-        let edit = app.lyric_edits.begin(&track.id);
-        app.backend.request(crate::backend::Req::ClearCustomLyrics { track, edit });
+        app.reload_lyrics();
     }
 }
 
