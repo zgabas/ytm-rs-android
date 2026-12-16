@@ -70,3 +70,6 @@ toast-lyrics-reloaded =
     }
 toast-lyrics-reload-empty = No lyrics found after clearing cache
 toast-lyrics-cache-cleared = Lyrics cache cleared ({ $size } freed)
+toast-up-to-date = You’re on the latest version
+toast-update-permission = Allow installing unknown apps in Settings, then tap Install update again
+toast-update-install-failed = Couldn’t launch the Android installer; opening releases page

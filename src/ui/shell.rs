@@ -624,6 +624,15 @@ pub fn mobile_nav(app: &mut App, ui: &mut Ui) {
         }
         let fg = theme::lerp_color(theme::text_dim(), theme::text(), sel);
         icon_at(ui, icon_c, glyph, 19.0, fg);
+        if idx == 3
+            && let Some(u) = &app.updater
+            && matches!(
+                u.state(),
+                crate::update::State::Available { .. } | crate::update::State::Downloading { .. } | crate::update::State::Ready { .. }
+            )
+        {
+            ui.painter().circle_filled(pos2(icon_c.x + 9.0, icon_c.y - 7.0), 3.5, accent);
+        }
         let font = if active { theme::semibold(11.0) } else { theme::regular(11.0) };
         ui.painter().text(pos2(cell.center().x, cell.bottom() - 10.0), Align2::CENTER_CENTER, label, font, fg);
         if resp.clicked() {
@@ -1062,7 +1071,13 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         if let Some(v) = &ready {
             ui.add_space(6.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-            let title = if available { crate::tr!("window-update-available") } else { crate::tr!("settings-restart-to-update") };
+            let title = if available {
+                crate::tr!("window-update-available")
+            } else if cfg!(target_os = "android") {
+                crate::tr!("window-install-update")
+            } else {
+                crate::tr!("settings-restart-to-update")
+            };
             let mut resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
             if collapsed {
                 resp = resp.on_hover_text(if available { crate::tr!("window-release-available", version = v.as_str()) } else { crate::tr!("window-update-to", version = v.as_str()) });

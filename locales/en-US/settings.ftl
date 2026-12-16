@@ -668,6 +668,7 @@ settings-stable = Stable
 settings-status = Status
 settings-restart-to-update = Restart to update
 settings-download = Download
+settings-download-install = Download & update
 settings-check-now = Check now
 settings-another-copy = Another copy
 settings-another-copy-desc = ytm-rs is also installed from { $kind }. To remove that copy, run { $cmd }

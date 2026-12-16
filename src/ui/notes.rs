@@ -274,11 +274,15 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         crate::update::State::Available { version, url } if d.ready && version == d.version => Some(url),
         _ => None,
     });
-    let deb_url = available.clone().filter(|_| !crate::update::flatpak());
+    let downloading = app.updater.as_ref().and_then(|u| match u.state() {
+        crate::update::State::Downloading { version, percent } if d.ready && version == d.version => Some(percent),
+        _ => None,
+    });
+    let deb_url = available.clone().filter(|_| !crate::update::flatpak() && !cfg!(target_os = "android"));
     // Only while that version is still the one downloaded: a later check moves the
     // state on (an Available one to Checking), and Restart would then install nothing.
     let ready = app.updater.as_ref().is_some_and(|u| matches!(u.state(), crate::update::State::Ready { version, .. } if d.ready && version == d.version));
-    let (mut close, mut restart) = (false, false);
+    let (mut close, mut restart, mut start_download) = (false, false, false);
     let accent = app.accent_color();
     widgets::modal_extras(ctx, egui::Id::unique("release-notes"));
     let modal = egui::Modal::new(egui::Id::unique("release-notes")).frame(surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
@@ -289,7 +293,13 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 widgets::icon_at(ui, ui.cursor().min + vec2(8.0, 8.0), icon::SPARKLES, 15.0, accent);
                 ui.add_space(22.0);
-                let label = if available.is_some() { crate::tr!("window-update-available") } else if ready { crate::tr!("window-update-ready") } else { crate::tr!("settings-whats-new") };
+                let label = if available.is_some() || downloading.is_some() {
+                    crate::tr!("window-update-available")
+                } else if ready {
+                    crate::tr!("window-update-ready")
+                } else {
+                    crate::tr!("settings-whats-new")
+                };
                 let mut j = LayoutJob::default();
                 j.append(&label.to_uppercase(), 0.0, TextFormat { font_id: theme::semibold(12.0), color: theme::text_dim(), extra_letter_spacing: 1.0, ..Default::default() });
                 ui.label(j);
@@ -299,8 +309,14 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
             ui.add_space(6.0);
             let sub = if available.is_some() {
                 crate::tr!("window-notes-status", version = crate::update::current_version(), step = crate::update::package_step())
+            } else if let Some(percent) = downloading {
+                crate::tr!("settings-update-downloading", version = d.version.as_str(), percent = percent)
             } else if ready {
-                crate::tr!("window-installed-when-closed", version = d.version.as_str())
+                if cfg!(target_os = "android") {
+                    crate::tr!("window-ready-android", version = d.version.as_str())
+                } else {
+                    crate::tr!("window-installed-when-closed", version = d.version.as_str())
+                }
             } else if d.version == crate::update::current_version() {
                 crate::tr!("window-current-version").to_owned()
             } else {
@@ -329,6 +345,15 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
         });
         hline(ui);
         egui::Frame::new().inner_margin(Margin { left: 28, right: 28, top: 16, bottom: 16 }).show(ui, |ui| {
+            if let Some(percent) = downloading {
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar, 3.0, theme::glass(0.12));
+                if percent > 0 {
+                    let fill = bar.with_max_x(bar.left() + bar.width() * (percent as f32 / 100.0));
+                    ui.painter().rect_filled(fill, 3.0, accent);
+                }
+                ui.add_space(12.0);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 if let Some(url) = &deb_url {
@@ -337,10 +362,20 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                         close = true;
                     }
                     close |= widgets::pill(ui, crate::tr!("window-later"), None, false).clicked();
+                } else if cfg!(target_os = "android") && available.is_some() {
+                    start_download = widgets::pill(ui, crate::tr!("settings-download-install"), Some(icon::SPARKLES), true).clicked();
+                    close = widgets::pill(ui, crate::tr!("window-later"), None, false).clicked();
+                } else if downloading.is_some() {
+                    close = widgets::pill(ui, crate::tr!("window-later"), None, false).clicked();
                 } else if available.is_some() {
                     close = widgets::pill(ui, crate::tr!("ui-close"), None, true).clicked();
                 } else if ready {
-                    restart = widgets::pill(ui, crate::tr!("settings-restart-to-update"), None, true).clicked();
+                    let action = if cfg!(target_os = "android") {
+                        crate::tr!("window-install-update")
+                    } else {
+                        crate::tr!("settings-restart-to-update")
+                    };
+                    restart = widgets::pill(ui, action, None, true).clicked();
                     close = widgets::pill(ui, crate::tr!("window-later"), None, false).clicked();
                 } else {
                     close = widgets::pill(ui, crate::tr!("ui-close"), None, true).clicked();
@@ -350,6 +385,9 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
     });
     if close || modal.should_close() {
         app.notes_dialog = None;
+    }
+    if start_download {
+        app.start_update_download();
     }
     if restart {
         app.notes_dialog = None;

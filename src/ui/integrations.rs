@@ -396,7 +396,7 @@ impl App {
             State::RateLimited { until } => now + until.saturating_duration_since(std::time::Instant::now()).as_secs_f64(),
             _ => self.update_checked.map_or(8.0, |t| t + 6.0 * 3600.0),
         };
-        let due = now >= next && !matches!(u.state(), State::Ready { .. });
+        let due = now >= next && !matches!(u.state(), State::Checking | State::Downloading { .. } | State::Ready { .. });
         let enabled = self.auto_update && updatable() && dev_var("YTM_BACKGROUND").is_none_or(|_| dev_var("YTM_UPDATE_FORCE").is_some() || dev_var("YTM_UPDATE_FEED").is_some());
         if enabled && due {
             self.update_checked = Some(now);
@@ -406,18 +406,59 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs_f64((next - now).max(0.5) + 0.1));
         }
         match u.state() {
-            State::Ready { version, .. } if !self.update_announced => {
-                self.update_announced = true;
-                self.notes_dialog = Some(notes::NotesDialog { version, ready: true });
+            State::Ready { version, installer } => {
+                if cfg!(target_os = "android") && self.update_auto_install {
+                    self.update_auto_install = false;
+                    self.update_manual_check = false;
+                    self.install_android_apk(ctx, &installer);
+                }
+                if !self.update_announced {
+                    self.update_announced = true;
+                    self.update_manual_check = false;
+                    self.notes_dialog = Some(notes::NotesDialog { version, ready: true });
+                }
             }
-            // A packaged copy (.deb, .rpm, Arch, Flatpak): once per version, not every launch (the sidebar keeps saying so).
+            // A packaged copy (.deb, .rpm, Arch, Flatpak) or Android (asks before downloading the APK).
             State::Available { version, .. } if !self.update_announced && self.update_seen.as_ref() != Some(&version) => {
                 self.update_announced = true;
+                self.update_manual_check = false;
                 self.update_seen = Some(version.clone());
                 self.notes_dialog = Some(notes::NotesDialog { version, ready: true });
             }
+            State::UpToDate if self.update_manual_check => {
+                self.update_manual_check = false;
+                self.toast(crate::tr!("toast-up-to-date"));
+            }
+            State::Failed(_) if self.update_manual_check => {
+                self.update_manual_check = false;
+            }
             _ => {}
         }
+    }
+
+    /// Start downloading the pending release asset (Android asks before fetching the APK).
+    pub(super) fn start_update_download(&mut self) {
+        if let Some(u) = &self.updater {
+            self.update_auto_install = true;
+            u.download();
+        }
+    }
+
+    /// Launch Android's system package installer for a verified downloaded APK.
+    pub(super) fn install_android_apk(&mut self, ctx: &egui::Context, installer: &std::path::Path) {
+        #[cfg(target_os = "android")]
+        match crate::android_jni::install_apk(installer) {
+            crate::android_jni::ApkInstallStatus::Started => {}
+            crate::android_jni::ApkInstallStatus::NeedsPermission => {
+                self.toast(crate::tr!("toast-update-permission"));
+            }
+            crate::android_jni::ApkInstallStatus::Failed => {
+                self.toast(crate::tr!("toast-update-install-failed"));
+                ctx.open_url(egui::OpenUrl::new_tab(crate::update::RELEASES));
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = (ctx, installer);
     }
 
     /// Switch between the stable and nightly update channels, and look for an update
@@ -436,8 +477,17 @@ impl App {
         }
     }
 
-    /// Close the app so the downloaded update installs, then relaunch it.
+    /// Close the app so the downloaded update installs, then relaunch it (or open the
+    /// Android package installer without exiting first).
     pub(super) fn restart_to_update(&mut self, ctx: &egui::Context) {
+        if cfg!(target_os = "android") {
+            if let Some(u) = &self.updater
+                && let crate::update::State::Ready { installer, .. } = u.state()
+            {
+                self.install_android_apk(ctx, &installer);
+            }
+            return;
+        }
         self.restart_for_update = true;
         self.quit(ctx);
     }

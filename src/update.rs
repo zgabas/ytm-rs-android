@@ -60,8 +60,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "android")]
+const ALL_RELEASES: &str = "https://api.github.com/repos/zgabas/ytm-rs-android/releases";
+#[cfg(not(target_os = "android"))]
 const ALL_RELEASES: &str = "https://api.github.com/repos/grapedjuice/ytm-rs/releases";
+
+#[cfg(target_os = "android")]
+const BY_TAG: &str = "https://api.github.com/repos/zgabas/ytm-rs-android/releases/tags/v";
+#[cfg(not(target_os = "android"))]
 const BY_TAG: &str = "https://api.github.com/repos/grapedjuice/ytm-rs/releases/tags/v";
+
+#[cfg(target_os = "android")]
+pub const RELEASES: &str = "https://github.com/zgabas/ytm-rs-android/releases";
+#[cfg(not(target_os = "android"))]
 pub const RELEASES: &str = "https://github.com/grapedjuice/ytm-rs/releases";
 
 /// The first argument of the staged helper (see [`apply_main`]).
@@ -94,6 +105,16 @@ pub enum State {
 }
 
 #[derive(Clone)]
+struct PendingDownload {
+    tag: String,
+    version: String,
+    local_name: String,
+    url: String,
+    size: u64,
+    sha256: Option<String>,
+}
+
+#[derive(Clone)]
 pub struct Updater {
     state: Arc<Mutex<State>>,
     dir: PathBuf,
@@ -103,6 +124,8 @@ pub struct Updater {
     downloads: Arc<Mutex<Option<Option<u64>>>>,
     /// The nightly channel, rather than stable.
     nightly: Arc<AtomicBool>,
+    /// Release pending user confirmation to download (used on Android before downloading the APK).
+    pending_download: Arc<Mutex<Option<PendingDownload>>>,
 }
 
 /// What a nightly's version has between the base version and its build number.
@@ -146,6 +169,9 @@ pub fn launch_nightly(saved: Option<&str>, last_version: Option<&str>, current_v
 /// beside the exe, or on Linux `install.sh` its `install.txt`), or on macOS runs from
 /// an app bundle that isn't the portable one, so it's safe to update in place.
 pub fn installed() -> bool {
+    if cfg!(target_os = "android") {
+        return true;
+    }
     if std::env::var_os("YTM_UPDATE_FORCE").is_some() {
         return true;
     }
@@ -243,7 +269,9 @@ pub fn packaged() -> bool {
 /// What to do with the new version, for a copy a package manager owns. A Flatpak
 /// comes first: one made from the .deb or the Arch package keeps its marker.
 pub fn package_step() -> &'static str {
-    if flatpak() {
+    if cfg!(target_os = "android") {
+        crate::tr!("window-package-android")
+    } else if flatpak() {
         crate::tr!("window-package-flatpak")
     } else if pacman() {
         crate::tr!("window-package-instructions")
@@ -307,6 +335,9 @@ pub(crate) fn bundle_of(exe: &Path) -> Option<&Path> {
 
 /// The release asset this copy updates from.
 fn asset_name(version: &str) -> String {
+    if cfg!(target_os = "android") {
+        return "ytm-rs-universal.apk".to_owned();
+    }
     let portable = portable_dir().is_some();
     let arch = std::env::consts::ARCH;
     if cfg!(target_os = "linux") && pacman() {
@@ -507,7 +538,8 @@ pub fn newer(a: &str, b: &str) -> bool {
         let v = v.trim_start_matches('v');
         match v.split_once(NIGHTLY) {
             Some((b, build)) => (base(b), Some(nums(build))),
-            None => (base(v), None),
+            // Strip non-nightly tag suffixes such as `-android` (e.g. `0.4.3-android` -> `0.4.3`).
+            None => (base(v.split('-').next().unwrap_or(v)), None),
         }
     };
     let cmp = |a: &[u64], b: &[u64]| {
@@ -559,6 +591,7 @@ impl Updater {
             notes: Default::default(),
             downloads: Default::default(),
             nightly: Arc::new(AtomicBool::new(nightly)),
+            pending_download: Default::default(),
         }
     }
 
@@ -600,7 +633,22 @@ impl Updater {
         std::thread::spawn(move || {
             let fetch = async {
                 let http = client()?;
-                let release: serde_json::Value = github_api(&http, &format!("{BY_TAG}{version}")).await?.json().await?;
+                let primary = if cfg!(target_os = "android") && !version.contains('-') {
+                    format!("{BY_TAG}{version}-android")
+                } else {
+                    format!("{BY_TAG}{version}")
+                };
+                let release: serde_json::Value = match github_api(&http, &primary).await {
+                    Ok(resp) => resp.json().await?,
+                    Err(err) if cfg!(target_os = "android") && !version.contains('-') => {
+                        let fallback = format!("{BY_TAG}{version}");
+                        match github_api(&http, &fallback).await {
+                            Ok(resp) => resp.json().await?,
+                            Err(_) => return Err(err),
+                        }
+                    }
+                    Err(err) => return Err(err),
+                };
                 anyhow::Ok(release["body"].as_str().map(str::to_owned))
             };
             let body = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -729,11 +777,88 @@ impl Updater {
             return Ok(State::Available { version, url: url.to_owned() });
         }
         let size = asset["size"].as_u64().unwrap_or(0);
+        let sha256 = asset_sha256(asset);
+        let local_name = if cfg!(target_os = "android") { format!("ytm-rs-{version}.apk") } else { want.clone() };
+        if cfg!(target_os = "android") {
+            let existing = self.dir.join(&local_name);
+            let cached_ok = size > 0
+                && std::fs::metadata(&existing).map(|m| m.len()).ok() == Some(size)
+                && sha256.as_ref().is_none_or(|sum| file_sha256(&existing).ok().as_ref() == Some(sum));
+            if cached_ok {
+                log::info!("update: {version} already downloaded at {}", existing.display());
+                return Ok(State::Ready { version, installer: existing });
+            }
+            *self.pending_download.lock().unwrap() = Some(PendingDownload {
+                tag: tag.to_owned(),
+                version: version.clone(),
+                local_name,
+                url: url.to_owned(),
+                size,
+                sha256,
+            });
+            log::info!("update: {version} available on Android");
+            return Ok(State::Available { version, url: url.to_owned() });
+        }
+        self.download_and_verify(&http, tag, &version, &local_name, url, size, sha256.as_deref(), portable).await
+    }
+
+    /// Download the release saved by the last check (used when the user accepts an update prompt).
+    pub fn download(&self) {
+        if matches!(self.state(), State::Checking | State::Downloading { .. } | State::Ready { .. }) {
+            return;
+        }
+        let Some(pending) = self.pending_download.lock().unwrap().clone() else {
+            self.check();
+            return;
+        };
+        self.set(State::Downloading { version: pending.version.clone(), percent: 0 });
+        let this = self.clone();
+        std::thread::spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => return this.set(State::Failed(e.to_string())),
+            };
+            let res = rt.block_on(async {
+                let http = client()?;
+                this.download_and_verify(
+                    &http,
+                    &pending.tag,
+                    &pending.version,
+                    &pending.local_name,
+                    &pending.url,
+                    pending.size,
+                    pending.sha256.as_deref(),
+                    portable_dir().is_some(),
+                )
+                .await
+            });
+            match res {
+                Ok(s) => this.set(s),
+                Err(e) => {
+                    log::warn!("update download failed: {e:#}");
+                    this.set(State::Failed(format!("{e:#}")));
+                }
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_and_verify(
+        &self,
+        http: &reqwest::Client,
+        tag: &str,
+        version: &str,
+        want: &str,
+        url: &str,
+        size: u64,
+        sha256: Option<&str>,
+        portable: bool,
+    ) -> anyhow::Result<State> {
         std::fs::create_dir_all(&self.dir)?;
-        let path = self.dir.join(&want);
+        let path = self.dir.join(want);
         if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(size) || size == 0 {
             log::info!("update: downloading {version} ({size} bytes)");
-            self.set(State::Downloading { version: version.clone(), percent: 0 });
+            self.set(State::Downloading { version: version.to_owned(), percent: 0 });
             let mut resp = http.get(url).send().await?.error_for_status()?;
             // Stream to a file beside, then rename, so a half-written file is never taken as ready.
             let part = path.with_extension("part");
@@ -745,7 +870,7 @@ impl Updater {
                 let percent = (got * 100).checked_div(size).map_or(0, |p| p.min(100) as u8);
                 if percent != shown {
                     shown = percent;
-                    self.set(State::Downloading { version: version.clone(), percent });
+                    self.set(State::Downloading { version: version.to_owned(), percent });
                 }
             }
             std::io::Write::flush(&mut file)?;
@@ -758,7 +883,7 @@ impl Updater {
         }
         // Against the hash GitHub's API gives for the asset, a download kept from an
         // earlier check too: the right size doesn't say the file is the release's.
-        match asset_sha256(asset) {
+        match sha256 {
             Some(sum) => {
                 let got = file_sha256(&path)?;
                 if got != sum {
@@ -778,7 +903,9 @@ impl Updater {
             }
         }
         let unpacked = self.dir.join(format!("ytm-rs-{version}"));
-        let ready = if cfg!(target_os = "macos") && !portable {
+        let ready = if cfg!(target_os = "android") {
+            path
+        } else if cfg!(target_os = "macos") && !portable {
             open_dmg(&path, &unpacked)?
         } else if appimage_file().is_some() {
             // The AppImage is the whole app, nothing to unpack.
@@ -789,7 +916,7 @@ impl Updater {
             path
         };
         log::info!("update: {version} ready at {}", ready.display());
-        Ok(State::Ready { version, installer: ready })
+        Ok(State::Ready { version: version.to_owned(), installer: ready })
     }
 
     /// Run the downloaded installer silently once this process has exited, then
@@ -1340,6 +1467,18 @@ name=io.github.grapedjuice.ytm-rs
         // Flatpak always follows the installed build.
         assert!(!launch_nightly(Some("nightly"), Some("0.4.1"), "0.4.1", true));
         assert!(launch_nightly(Some("stable"), Some("0.4.2-nightly.20261209"), "0.4.2-nightly.20261209", true));
+    }
+
+    #[test]
+    fn android_flavor_versions_compare_cleanly() {
+        assert!(newer("v0.4.3-android", "0.4.2"));
+        assert!(newer("v0.4.4-android", "0.4.3"));
+        assert!(!newer("v0.4.3-android", "0.4.3"));
+        assert!(!newer("v0.4.3-android", "0.4.3-android"));
+        assert!(!newer("v0.4.2-android", "0.4.3"));
+        let list = feed(&[release("v0.4.4-android", false), release("v0.4.3-android", false)]);
+        assert_eq!(update(&list, "0.4.3", false).as_deref(), Some("v0.4.4-android"));
+        assert_eq!(update(&list, "0.4.4", false), None);
     }
 
     /// The updater as copies up to now have it (the order before nightlies were named

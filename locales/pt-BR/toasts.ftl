@@ -69,3 +69,6 @@ toast-lyrics-reloaded = { $count ->
 }
 toast-lyrics-reload-empty = Nenhuma letra encontrada após limpar o cache
 toast-lyrics-cache-cleared = Cache de letras limpo ({ $size } liberados)
+toast-up-to-date = Você já está na versão mais recente
+toast-update-permission = Permita instalar apps desta fonte nas configurações e toque em Instalar atualização novamente
+toast-update-install-failed = Não foi possível abrir o instalador do Android; abrindo a página de releases

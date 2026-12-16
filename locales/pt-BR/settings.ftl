@@ -579,6 +579,7 @@ settings-stable = Estável
 settings-status = Status
 settings-restart-to-update = Reiniciar para atualizar
 settings-download = Baixar
+settings-download-install = Baixar e atualizar
 settings-check-now = Verificar agora
 settings-another-copy = Outra cópia
 settings-another-copy-desc = O ytm-rs também está instalado de { $kind }. Para remover essa cópia, execute { $cmd }

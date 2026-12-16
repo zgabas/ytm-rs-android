@@ -270,3 +270,40 @@ pub extern "system" fn Java_com_grapedjuice_ytmrs_AndroidBridge_nativeOnMediaEve
     }
     (sink.wake)();
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApkInstallStatus {
+    Started,
+    NeedsPermission,
+    Failed,
+}
+
+pub fn install_apk(path: &std::path::Path) -> ApkInstallStatus {
+    let Some(path_str) = path.to_str() else {
+        return ApkInstallStatus::Failed;
+    };
+    let res = with_bridge_class(|env, context, cls| {
+        let j_path = env.new_string(path_str)?;
+        let code = env
+            .call_static_method(
+                cls,
+                "installApk",
+                "(Landroid/content/Context;Ljava/lang/String;)I",
+                &[JValue::Object(context), JValue::Object(&j_path)],
+            )?
+            .i()?;
+        Ok(code)
+    });
+    match res {
+        Ok(0) => ApkInstallStatus::Started,
+        Ok(1) => ApkInstallStatus::NeedsPermission,
+        Ok(code) => {
+            log::warn!("android_jni: installApk returned unexpected code {code}");
+            ApkInstallStatus::Failed
+        }
+        Err(e) => {
+            log::warn!("android_jni: installApk failed: {e:#}");
+            ApkInstallStatus::Failed
+        }
+    }
+}

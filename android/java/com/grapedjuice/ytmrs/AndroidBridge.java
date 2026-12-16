@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Resources;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.webkit.CookieManager;
 
@@ -106,5 +109,43 @@ public final class AndroidBridge {
 
     public static void stopMediaService(Context context) {
         MediaPlaybackService.stopService(context);
+    }
+
+    /**
+     * Launch Android's package installer for a verified APK under app storage.
+     * Returns 0 when the installer UI started, 1 when unknown-sources permission
+     * was opened first, or -1 on error.
+     */
+    public static int installApk(Context context, String apkPath) {
+        try {
+            if (apkPath == null || apkPath.isEmpty()) {
+                return -1;
+            }
+            java.io.File apk = new java.io.File(apkPath);
+            if (!apk.isFile()) {
+                return -1;
+            }
+            ApkProvider.setApkFile(apk);
+            if (Build.VERSION.SDK_INT >= 26 && !context.getPackageManager().canRequestPackageInstalls()) {
+                Intent perm = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + context.getPackageName())
+                );
+                perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(perm);
+                return 1;
+            }
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(
+                    Uri.parse("content://com.grapedjuice.ytmrs.apkprovider/ytm-rs-universal.apk"),
+                    "application/vnd.android.package-archive"
+            );
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(intent);
+            return 0;
+        } catch (Throwable e) {
+            android.util.Log.e("AndroidBridge", "installApk failed", e);
+            return -1;
+        }
     }
 }

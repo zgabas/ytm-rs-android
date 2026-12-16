@@ -4712,7 +4712,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
 fn settings_updates(app: &mut App, ui: &mut Ui) {
     let state = app.updater.as_ref().map(|u| u.state());
     let installed = super::updatable();
-    let (mut check, mut restart, mut channel) = (false, false, None);
+    let (mut check, mut download_now, mut restart, mut channel) = (false, false, false, None);
     settings_section(ui, tr!("settings-updates"), None, None, |ui| {
         use crate::update::State;
         let status = if !installed {
@@ -4741,8 +4741,8 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
             ui.add_enabled_ui(installed, |ui| toggle(ui, &mut app.auto_update, tr!("settings-automatic-updates")));
         });
         divider(ui);
-        // A Flatpak gets whichever version Flatpak gives it: there's no channel to pick.
-        if !crate::update::flatpak() {
+        // Android has no nightly release channel; Flatpak follows its own store.
+        if !cfg!(target_os = "android") && !crate::update::flatpak() {
             let desc = tr!("extra-channel-release-desc");
             setting_row(ui, tr!("settings-update-channel"), Some(desc), |ui| {
                 ui.add_enabled_ui(installed, |ui| {
@@ -4765,7 +4765,18 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
                 return;
             }
             match &state {
-                Some(State::Ready { .. }) => restart = pill(ui, tr!("settings-restart-to-update"), Some(icon::SPARKLES), true).clicked(),
+                Some(State::Ready { .. }) => {
+                    let label = if cfg!(target_os = "android") {
+                        tr!("window-install-update")
+                    } else {
+                        tr!("settings-restart-to-update")
+                    };
+                    restart = pill(ui, label, Some(icon::SPARKLES), true).clicked();
+                }
+                // Android prompts before downloading the APK and then launches the system installer.
+                Some(State::Available { .. }) if cfg!(target_os = "android") => {
+                    download_now = pill(ui, tr!("settings-download-install"), Some(icon::SPARKLES), true).clicked();
+                }
                 // A Flatpak has nothing to download: Flatpak updates it.
                 Some(State::Available { url, .. }) if !crate::update::flatpak() => {
                     if pill(ui, tr!("settings-download"), Some(icon::SPARKLES), true).clicked() {
@@ -4819,7 +4830,13 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
         app.set_update_nightly(nightly);
     }
     if check && let Some(u) = &app.updater {
+        app.update_announced = false;
+        app.update_seen = None;
+        app.update_manual_check = true;
         u.check();
+    }
+    if download_now {
+        app.start_update_download();
     }
     if restart {
         app.restart_to_update(ui.ctx());
