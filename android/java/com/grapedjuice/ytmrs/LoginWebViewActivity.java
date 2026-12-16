@@ -55,10 +55,7 @@ public class LoginWebViewActivity extends Activity {
             return;
         }
 
-        // Match Metrolist's ServiceLogin entry URL for Google/YouTube Music when applicable.
-        if ("SAPISID".equals(cookieName)) {
-            startUrl = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com";
-        }
+        final String initialUrl = startUrl;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -99,7 +96,9 @@ public class LoginWebViewActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         webView = new WebView(this);
-        configureSettings(webView.getSettings(), WebSettings.getDefaultUserAgent(this));
+        String defaultUa = WebSettings.getDefaultUserAgent(this);
+        String cleanUa = defaultUa.replace("; wv)", ")").replace("; wv", "");
+        configureSettings(webView.getSettings(), cleanUa);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
@@ -110,6 +109,13 @@ public class LoginWebViewActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 checkCookies(url);
+                if (!finishedDelivery && isHomePage(url)) {
+                    view.postDelayed(() -> {
+                        if (!finishedDelivery && !isFinishing() && !isDestroyed() && webView != null) {
+                            checkCookies(webView.getUrl());
+                        }
+                    }, 400L);
+                }
             }
 
             @Override
@@ -170,7 +176,14 @@ public class LoginWebViewActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
         setContentView(root);
-        webView.loadUrl(startUrl);
+        // Clear any leftover partial cookies from cancelled or failed sign-in attempts before
+        // loading Google Sign-In so it cannot bounce back to an unauthenticated home page.
+        cm.removeAllCookies(ignored -> {
+            cm.flush();
+            if (!finishedDelivery && !isFinishing() && !isDestroyed() && webView != null) {
+                webView.loadUrl(initialUrl);
+            }
+        });
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -198,16 +211,40 @@ public class LoginWebViewActivity extends Activity {
         }
     }
 
+    private boolean isHomePage(String currentUrl) {
+        if (TextUtils.isEmpty(currentUrl)) {
+            return false;
+        }
+        try {
+            Uri cur = Uri.parse(currentUrl);
+            Uri home = Uri.parse(homeUrl);
+            String curHost = cur.getHost();
+            String homeHost = home.getHost();
+            return "https".equalsIgnoreCase(cur.getScheme())
+                    && curHost != null
+                    && homeHost != null
+                    && curHost.equalsIgnoreCase(homeHost);
+        } catch (Throwable ignored) {
+            return currentUrl.startsWith(homeUrl);
+        }
+    }
+
     private void checkCookies(String currentUrl) {
-        if (finishedDelivery || currentUrl == null || !currentUrl.startsWith(homeUrl)) {
+        if (finishedDelivery || !isHomePage(currentUrl)) {
             return;
         }
         CookieManager cm = CookieManager.getInstance();
         String raw = cm.getCookie(homeUrl);
         if (TextUtils.isEmpty(raw)) {
+            raw = cm.getCookie(currentUrl);
+        }
+        if (TextUtils.isEmpty(raw)) {
             return;
         }
         String cookieVal = extractCookie(raw, cookieName);
+        if (TextUtils.isEmpty(cookieVal) && "SAPISID".equals(cookieName)) {
+            cookieVal = extractCookie(raw, "__Secure-1PAPISID");
+        }
         if (TextUtils.isEmpty(cookieVal)) {
             return;
         }
