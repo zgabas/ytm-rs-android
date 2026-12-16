@@ -228,6 +228,7 @@ fn run_eframe(
     if backdrop::init(&data_dir(), renderer) | ui::init_pill(&data_dir(), renderer) {
         viewport = viewport.with_transparent(true);
     }
+    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport,
         renderer: match renderer {
